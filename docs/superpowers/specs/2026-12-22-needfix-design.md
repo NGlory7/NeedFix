@@ -60,7 +60,7 @@ Bir Windows 11 kurulumundaki sağlam sistem görsellerinde tek kullanımlık bir
 
 CRC denemesi 200 KB altındaki parçalarda, 1–40 baytlık rastgele eklemelerle yapıldı. Fark edilme denemesinde sıkıştırılmış verisi 3–150 KB olan dosyaların ilk yarısına bir `00` dizisi veya `EF BF BD` deseni eklendi.
 
-**Ölçülmeyen:** Aynı sıkıştırılmış veride çok sayıda ekleme varken aramanın başarısı. Projenin en büyük teknik riski budur (bkz. bölüm 13).
+**Sonradan denendi (Faz 4 öncesi):** Aynı sıkıştırılmış veride iki ekleme yalnızca CRC ile çözüldü (364/364). Üç eklemede yaklaşık yarısı, on eklemede hiçbiri çözülmedi (0/7, küçük örneklem). Ayrıntılar ve bu yüzden önerilen tasarım değişiklikleri [PNG onarım planında](../plans/2026-12-22-needfix-png-repair.md); öneriler plan onaylanınca buraya işlenir.
 
 ## 5. Yaklaşımlar
 
