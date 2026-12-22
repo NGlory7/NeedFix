@@ -183,11 +183,13 @@ def find_alarms(picture: Picture, data: bytes, checked: int = 0) -> Alarms:
     near_ones = tuple(dict.fromkeys(window for _, window in order))
     far_ones = tuple(window for near in near_ones for window in far.get(near, ()))
     ends = tuple(layout.judged(size) for size in sizes)
-    scores = _Rows(values, ends).score(model, (0.0, 0.0))
+    totals = [total for total, _ in _Rows(values, ends).score(model, (0.0, 0.0))]
+    start = min(checked // _STEP, len(sizes))
+    evidence = [*totals[:start], *accumulate(totals[start:], _log_of_sum)]
     doubts = {
-        window: evidence - total
+        window: evidence[step] - totals[step]
         for window in (*near_ones, *far_ones)
-        for total, evidence in [scores[min(window[0] // _STEP, len(sizes))]]
+        for step in [min(window[0] // _STEP, len(sizes))]
     }
     return Alarms(near_ones, far_ones, doubts, min(len(data), reach + _STEP))
 

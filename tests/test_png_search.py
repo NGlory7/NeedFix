@@ -149,3 +149,17 @@ def test_later_windows_are_doubted_more():
     alarms = find_alarms(Picture(LAYOUT), data[:offset] + bytes(range(1, 200)) + data[offset:])
     doubts = [alarms.doubts[window] for window in sorted(alarms.windows)]
     assert doubts[0] < 30 and all(doubt >= 0 for doubt in doubts)
+
+
+def test_an_edge_in_front_of_the_last_junk_raises_no_doubt():
+    """Junk was found behind it, so the picture was all right there."""
+    rows = [bytes([0]) + bytes([20 + y % 3] * 270) for y in range(30)]
+    rows += [bytes([0]) + random.Random(y).randbytes(270) for y in range(12)]  # like an edge
+    rows += [bytes([0]) + bytes([90 + y % 3] * 270) for y in range(30)]
+    data = zlib.compress(b"".join(rows))
+    data += bytes(200)
+    layout = Layout.of(Header(90, 200, 8, 2, False))
+    edge = find_alarms(Picture(layout), data)
+    known = find_alarms(Picture(layout), data, checked=len(data) - 260)
+    last = max(edge.windows)
+    assert edge.doubts[last] > 100 and known.doubts[last] < 10
