@@ -1,3 +1,5 @@
+import struct
+import zlib
 from itertools import pairwise
 
 import pytest
@@ -111,3 +113,44 @@ def test_regions_always_cover_a_damaged_file(seed):
 @given(st.lists(st.sampled_from([b"IHDR", b"IDAT", b"IEND", b"\0\0\0\0", b"\0\0\0\x04", b"xyz"])))
 def test_regions_always_cover_nonsense(parts):
     assert_covers(b"".join(parts))
+
+
+def change(data, label, position, value):
+    """Overwrite bytes at a position inside one region."""
+    at = next(r for r in analyze_png(data).regions if r.label == label).offset + position
+    return data[:at] + value + data[at + len(value) :]
+
+
+@pytest.mark.parametrize(
+    ("label", "length"),
+    [("IHDR", b"\0\0\0\x05"), ("IDAT #2", b"\0\0\x01\0"), ("IDAT #2", b"\0\0\x10\0")],
+)
+def test_changed_length_is_not_a_surplus(label, length):
+    assert broken(change(png(), label, 0, length)) == {label: 0}
+
+
+@pytest.mark.parametrize("label", ["IHDR", "IDAT #1", "IDAT #3"])
+def test_changed_name_is_not_a_surplus(label):
+    assert broken(change(png(), label, 6, b"x")) == {label: 0}
+
+
+def test_changed_name_behind_a_changed_chunk():
+    data = change(change(png(), "IDAT #3", 6, b"x"), "IDAT #2", 100, b"changed")
+    assert broken(data) == {"IDAT #2": 0, "IDAT #3": 0}
+
+
+def test_split_name_has_no_made_up_surplus():
+    at = next(r for r in analyze_png(png()).regions if r.label == "IDAT #2").offset + 6
+    assert broken(png()[:at] + b"\x9d" * 5 + png()[at:]) == {"unknown": None}
+
+
+def test_header_chunk_in_the_wrong_place_is_not_complete():
+    data = png()
+    assert not analyze_png(data[:8] + data[33:-12] + data[8:33] + data[-12:]).complete
+
+
+def test_name_with_control_characters_is_not_a_chunk():
+    name = b"\x1b[2J"
+    evil = struct.pack(">I", 0) + name + struct.pack(">I", zlib.crc32(name))
+    for data in (png()[:-12] + evil, png()[:-12] + evil + b"junk", png()[:33] + evil + png()[33:]):
+        assert all("\x1b" not in r.label for r in analyze_png(data).regions)
