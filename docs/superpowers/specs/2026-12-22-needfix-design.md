@@ -1,0 +1,284 @@
+# NeedFix: Tasarım Belgesi
+
+- **Tarih:** 2026-12-22
+- **Durum:** Onay bekliyor
+- **Kapsam:** v1.0
+
+## 1. Amaç
+
+NeedFix, içine çöp bayt karışmış ve başlığı bozulmuş bir görsel dosyasını alır, türünü tanır, çöpü ayıklar ve çalışan dosyayı geri verir.
+
+Fikir bir CTF sorusundan geldi: uzantısız bir dosyanın içine her yere fazladan `00` dizileri ve anlamsız baytlar serpiştirilmişti, başlığı da bozuktu. Çözüm, baştaki hex çiftlerinden türü tahmin etmek, fazlalıkları gözle bulup hex editöründe tek tek silmek ve başlığı elle düzeltmekti. Sonunda bir görsel çıktı. NeedFix bu elle yapılan işi otomatikleştirir, kararsız kaldığı yerde de aynı işi kolaylaştıran bir ekran sunar.
+
+**Kim için:** Önce proje sahibi (CTF çözerken), sonra benzer soruları çözen herkes. Proje aynı zamanda herkese açık bir portföy çalışmasıdır. (Portföy kısmı bizim yorumumuz.)
+
+## 2. Hedefler
+
+1. Uzantısız ve başlığı bozuk bir dosyanın türünü tanımak.
+2. Araya eklenmiş çöp baytları bulup silmek.
+3. Bozuk başlığı onarmak.
+4. Sonucun doğruluğunu dosyanın kendi yapısıyla kanıtlamak ve ne kadar emin olduğunu açıkça söylemek.
+5. Emin olunamayan yerleri ekranda kullanıcıya sormak.
+6. Başarıyı ölçülebilir kılmak: bilinen bir orijinali bozup onararak yüzde vermek.
+
+### Hedef olmayanlar (v1)
+
+- ZIP, DOCX, PDF ve diğer formatlar
+- Hex veya base64 metin girdisi (CTF dosyası ham bayttı)
+- Dosya içinden gömülü başka dosya ayıklama (binwalk'un işi)
+- Steganografi, şifre kırma
+- Üzerine yazılmış görsel verisini geri getirme (bilgi kaybolmuştur)
+- İnternete açık servis; araç yalnızca yerelde çalışır
+
+### Teknik olarak çalışsa bile başarısızlık sayılacaklar
+
+- Yanlış bir sonuca "DOĞRULANDI" demek
+- Orijinal dosyayı değiştirmek
+- Neyi neden sildiğini söylemeden silmek
+
+## 3. Bozulma modeli
+
+| Bozulma | v1'de |
+|---|---|
+| Araya eklenmiş `00` dizisi | Otomatik |
+| Araya eklenmiş tekrar eden desen (`EF BF BD` gibi) | Otomatik |
+| Araya eklenmiş rastgele baytlar | PNG'de parça başına bir ekleme varsa otomatik, diğer durumlarda ekran |
+| Başlıktaki sabit baytların bozulması veya silinmesi | Otomatik |
+| Gövdede üzerine yazma, dosya sonunun kesilmesi | Onarılmaz, raporlanır |
+
+Bunlar aynı dosyada birlikte bulunabilir.
+
+## 4. Fizibilite ölçümleri
+
+Bir Windows 11 kurulumundaki sağlam sistem görsellerinde tek kullanımlık bir betikle ölçüldü. Tek kaynaktan gelen küçük bir örneklemdir, genel bir istatistik değildir.
+
+| Soru | Sonuç | Tasarıma etkisi |
+|---|---|---|
+| Sağlam görsellerde `00` var mı? | 473/473 dosyada var | `00` silmek tek başına kural olamaz |
+| PNG sıkıştırılmış verisinde (IDAT) en uzun `00` dizisi? | 406 parçada %95'inde en fazla 2, en uçta 2029 | 4 ve üzeri dizi iyi bir adaydır, kanıt değildir |
+| JPEG tarama verisinde en uzun `00` dizisi? | 58 dosyada medyan 2, en uçta 89 | JPEG'de uzunluk zayıf bir ipucudur |
+| Bir PNG parçasına eklenen **tek** rastgele blok, yalnızca CRC ile bulunabilir mi? | 192/192 birebir geri geldi, saf Python'da 0,47 sn/MB | Bu durum desen bilmeden kesin çözülür |
+| Eklenen çöp, açma sırasında ne kadar sonra fark edilir? | 150/150 fark edildi. zlib + satır filtresi: medyan 189, %90 için 3685 bayt sonra | Hata yerinden geriye doğru dar bir pencerede arama yapılabilir |
+
+CRC denemesi 200 KB altındaki parçalarda, 1–40 baytlık rastgele eklemelerle yapıldı. Fark edilme denemesinde sıkıştırılmış verisi 3–150 KB olan dosyaların ilk yarısına bir `00` dizisi veya `EF BF BD` deseni eklendi.
+
+**Ölçülmeyen:** Aynı sıkıştırılmış veride çok sayıda ekleme varken aramanın başarısı. Projenin en büyük teknik riski budur (bkz. bölüm 13).
+
+## 5. Yaklaşımlar
+
+### Çöpü bulma yöntemi
+
+| Yaklaşım | Artı | Eksi |
+|---|---|---|
+| Desen silme | Basit, hızlı | Sağlam veriyi de siler (bölüm 4) |
+| **Yapı güdümlü arama (seçildi)** | Sonucu kanıtlar, hangi silmenin doğru olduğunu ayırt eder | Her format için ayrı kod ister |
+| Gömülü dosya ayıklama | Hazır araçlar var | Araya karışmış çöpü temizlemez |
+
+### Kullanım biçimi
+
+| Yaklaşım | Artı | Eksi |
+|---|---|---|
+| A) Sadece otomatik | En sade | Emin olamadığı yerde takılır |
+| B) Sadece ekran | CTF'teki deneyime en yakın | Çok glitch varsa yorucu |
+| **C) Otomatik + ekran (kullanıcı seçti)** | Kolay kısmı araç, zor kısmı insan çözer | Daha uzun sürer |
+
+C'de önce otomatik motor biter, ekran onun üstüne eklenir. Ekran hiç yapılmasa bile elde çalışan bir araç kalır.
+
+## 6. Nasıl çalışır
+
+```
+bozuk dosya
+   │
+   ▼
+tür tanıma ──► başlık onarımı ──► aday bulma ──► arama ──► doğrulama ──► rapor + temiz dosya
+                                                   │
+                                                   └─ emin değil ──► ekran (kullanıcı karar verir)
+```
+
+### Düzenleme listesi
+
+Motor dosyayı doğrudan değiştirmez, bir **düzenleme listesi** üretir. Temiz dosya, orijinalin üstüne bu liste uygulanarak yazılır. Rapor, geri alma ve ekran da aynı listeyi kullanır.
+
+Her düzenlemede şunlar bulunur:
+
+- **Tür:** sil / değiştir / ekle. Değiştirme ve ekleme yalnızca formatın bilinen sabitleri veya hesaplanabilen alanları (CRC, uzunluk) için kullanılır.
+- **Konum ve uzunluk:** her zaman *orijinal* dosyadaki konuma göre
+- **Gerekçe:** neden şüpheli bulunduğu
+- **Kanıt düzeyi:** `kesin` (sağlama toplamı tuttu), `olası` (yapı ilerledi ama sağlama yok), `belirsiz`
+- **Durum:** uygulandı / önerildi / reddedildi
+
+`kesin` ve `olası` otomatik uygulanır, `belirsiz` yalnızca önerilir. `olası` olanlar raporda ve ekranda ayrıca işaretlenir ve geri alınabilir. Sağlama toplamı olmayan formatlarda (JPEG gibi) bu gereklidir, yoksa hiçbir silme otomatik yapılamazdı.
+
+### Sonuç düzeyleri
+
+| Sonuç | Anlamı | Çıkış kodu |
+|---|---|---|
+| DOĞRULANDI | Formatın bütün sağlama toplamları tutuyor ve görsel baştan sona açılıyor | 0 |
+| AÇILIYOR | Görsel baştan sona hatasız açılıyor, ama doğruluğu kanıtlayacak sağlama toplamı yok | 0 |
+| KISMİ | Görselin bir kısmı açılıyor veya belirsiz yerler kaldı | 1 |
+| BAŞARISIZ | Tür tanınmadı veya hiçbir kısım açılmadı | 3 |
+
+Kullanım ve dosya hataları 2 döndürür. JPEG, GIF ve BMP genel bir sağlama toplamı taşımadığı için en fazla AÇILIYOR alabilir. PNG'de bir CRC yeniden hesaplanıp yazıldıysa sonuç da en fazla AÇILIYOR olur; tek istisna, veriyi zlib'in kendi sağlaması (Adler-32) doğrulayan IDAT'tır.
+
+### Tür tanıma
+
+İki kanıt birleştirilip formatlar puanlanır:
+
+1. **Bulanık imza:** Dosyanın başı, araya bayt girmiş veya bayt değişmiş olabileceği varsayılarak bilinen imzalarla hizalanır.
+2. **Yapı izleri:** Dosyanın tamamında formata özgü işaretler aranır (PNG'de `IHDR`/`IDAT`/`IEND`, JPEG'de `JFIF`/`Exif` ve tablo işaretleri, GIF'te blok yapısı, BMP'de başlık alanlarının tutarlılığı). Başlık tamamen yok olsa bile bu izler tür tanımayı sağlar.
+
+Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın adayları gösterir. Kullanıcı `--type` ile türü zorlayabilir.
+
+### PNG
+
+1. Parça adları bulanık aranır, parça sınırları çıkarılır.
+2. Uzunluk alanı sağlamsa **parçadaki fazlalık tam olarak bilinir:** gerçek uzunluk − yazan uzunluk.
+3. Fazlalık yoksa ve CRC tutuyorsa parça temizdir.
+4. Tek ekleme varsayımı denenir: CRC baştan ileri, sondan geri yürütülür ve buluştukları yer eklemenin yeridir. İçerik bilinmese de çalışır.
+5. Tutmazsa adaylar (4+ `00` dizileri, tekrar eden desenler) arasından toplamı fazlalığa eşit olan ve CRC'yi tutturan birleşim aranır. Bir `00` dizisinin hepsi değil, yalnızca bir kısmı da silinebilir.
+6. Birleşim sayısı çok büyükse IDAT adım adım açılır, hata çıkınca hatadan önceki pencerede silmeler denenir ve en iyi birkaç yol paralel sürdürülür. Satır filtresi baytları (0–4) ve Adler-32 yanlış yolları eler.
+7. IHDR bozuksa boyutlar CRC'ye göre aranır.
+
+### JPEG
+
+- Bölüm uzunlukları ve tablolar denetlenir, başlık sabitleri onarılır.
+- Tarama verisi için hatanın yerini ve çözülen blok sayısını bildiren bir Huffman çözücü yazılır. Yerleşik kütüphaneler hatanın yerini vermediği için bu gerekli.
+- Silme, çözme daha ileri gidiyorsa ve toplam blok sayısı görsel boyutuyla tutuyorsa kabul edilir.
+- Otomatik onarım baseline JPEG içindir. Progressive JPEG'de başlık onarılır, tarama verisi ekrana bırakılır.
+
+### GIF ve BMP
+
+- **GIF:** Alt blok uzunlukları ve LZW'nin ürettiği piksel sayısı denetlenir.
+- **BMP:** Sıkıştırma olmadığı için fazlalığın miktarı bilinir ama yeri çoğu zaman kanıtlanamaz. Tekrar eden desenler otomatik, `00` dizileri büyük ölçüde ekrandan çözülür.
+
+## 7. Komutlar
+
+| Komut | İşi |
+|---|---|
+| `needfix identify DOSYA` | Türü ve kanıtlarını gösterir |
+| `needfix scan DOSYA` | Şüpheli yerleri listeler, hiçbir şey yazmaz |
+| `needfix repair DOSYA [-o ÇIKTI] [--type T] [--report R.json]` | Onarır ve raporlar |
+| `needfix ui DOSYA` | Onarım ekranını açar |
+| `needfix corrupt DOSYA --seed N ...` | Sağlam dosyayı bilerek bozar, ne yaptığını kaydeder |
+| `needfix bench KLASÖR` | Bozar, onarır, başarı yüzdesini verir |
+
+```
+> needfix repair bozuk
+Tür     : PNG (imza 8/8, araya 3 çöp bayt girmiş)
+Silinen : 41 yerde 512 bayt (kesin 41)
+Sonuç   : DOĞRULANDI, 12/12 parçanın CRC'si tutuyor
+Çıktı   : bozuk.fixed.png
+```
+
+Çıktı adı verilmezse `<ad>.fixed.<doğru uzantı>` kullanılır. Var olan dosyanın üzerine yalnızca `--force` ile yazılır, girdinin üzerine hiçbir koşulda yazılmaz. KISMİ sonuçta da dosya yazılır ve durum açıkça belirtilir.
+
+## 8. Ekran
+
+`needfix ui` yerel bir sunucu başlatıp tarayıcıyı açar.
+
+```
+┌ bozuk · PNG ────────────────────────────────── 38 kesin · 3 belirsiz ┐
+│ 00000020  08 06 00 00 00 [EF BF BD] 1F F3 FF 61 │                    │
+│ 00000030  00 00 00 00 [00 00 00 00 00] 49 44 41 │     önizleme       │
+│ 00000040  54 78 9C EC BD 07 9C 24 57 75 EF ...  │     (görsel)       │
+├─────────────────────────────────────────────────┤                    │
+│ Belirsiz 1/3: 0x34, 5 bayt 00                   │  parçalar: 11/12 ✓ │
+│ [Sil] [Bırak] [Kısmen sil…] [Geri al]           │  [Kaydet]          │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- Uygulanan, belirsiz ve reddedilen yerler hem renk hem işaretle ayrılır.
+- Her kararda önizleme ve sonuç düzeyi güncellenir. Dosya yarım açılıyorsa açılan kısmı gösterilir.
+- Kullanıcı motorun işaretlemediği baytları da seçip silebilir.
+- Her adım geri alınabilir.
+- Kullanıcı kararından sonra motor kalan belirsizleri yeniden dener.
+
+Bu çizim davranışı anlatır. Görünüm, ekran fazının başında maket olarak kullanıcıya sunulacak.
+
+## 9. Mimari
+
+```
+src/needfix/
+  cli.py            komutlar, kullanıcıya görünen metinler
+  identify.py       bulanık imza + yapı izleri
+  edits.py          düzenleme listesi ve uygulanması
+  candidates.py     formattan bağımsız şüpheli bölge bulma
+  search.py         birleşim ve pencere araması, süre bütçesi
+  report.py         terminal ve JSON raporu
+  formats/          png.py, jpeg.py, gif.py, bmp.py (ortak arayüz)
+  corrupt.py        bilerek bozma
+  bench.py          başarı ölçümü
+  ui/               yerel sunucu ve sayfa
+tests/
+```
+
+Her format aynı arayüzü sağlar: başlığı onar, yapıyı çıkar, aday dizisini değerlendir, sonucu doğrula. `search.py` formatı bilmez, `formats/` komut satırını ve ekranı bilmez.
+
+**Teknoloji:** Python 3.12+. Onarım mantığı standart kütüphaneyle yazılır. Pillow zorunlu bağımlılıktır, ama yalnızca bağımsız son doğrulama ve önizleme için kullanılır. Flask yalnızca ekran içindir ve isteğe bağlı kurulur (`needfix[ui]`). Sayfa düz JavaScript'tir, derleme adımı yoktur.
+
+## 10. Hata durumları ve güvenlik
+
+Girdi güvenilmeyen dosyadır.
+
+- Dosya sınırı varsayılan 50 MB, açılmış görsel sınırı 100 megapiksel; ikisi de seçenekle değişir. Böylece küçük bir dosyanın belleği doldurması önlenir.
+- Aramanın süre bütçesi vardır (varsayılan 60 sn, `--budget`). Süre dolunca eldeki en iyi sonuç KISMİ olarak döner.
+- Bozuk girdi hiçbir zaman Python hata dökümü üretmez, anlaşılır bir mesaj verir.
+- Ekran yalnızca `127.0.0.1` üzerinde çalışır, açılışta üretilen gizli bir anahtar ister ve `Host` başlığını denetler. Böylece başka bir web sitesi araca erişemez.
+
+## 11. Test ve başarı ölçütleri
+
+- **Birim testleri:** Her modül için, testler koddan önce yazılır.
+- **Özellik testleri:** Rastgele bozulmalarla "motor çökmez", "girdi değişmez", "yanlış sonuca DOĞRULANDI denmez".
+- **Test görselleri:** Testler sırasında kodla üretilir. Repo'ya telifli görsel konmaz.
+- **CI:** Windows ve Linux, Python 3.12–3.14; ruff, mypy, pytest. Testler hızlı tutulur, `bench` ayrı çalışır.
+
+| Ölçüt | Hedef |
+|---|---|
+| Yanlış sonuca DOĞRULANDI denmesi | 0 |
+| PNG, parça başına tek ekleme, birebir geri gelme | ≥ %99 |
+| PNG, 10 dağınık `00`/desen eklemesi, birebir geri gelme | ≥ %90 |
+| Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
+
+**Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit. Böylece sonuçlar tekrar üretilebilir ve sürümler arasında karşılaştırılabilir.
+
+İlk ikisi vazgeçilmezdir. Son ikisi tahmindir; ilk ölçümden sonra gerekçesiyle güncellenebilir.
+
+## 12. Fazlar
+
+Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketlenir ve GitHub'a gönderilir.
+
+| Faz | İçerik | Etiket |
+|---|---|---|
+| 0 | İskelet, CI, README, lisans | v0.1.0 |
+| 1 | Tür tanıma, `identify` | v0.2.0 |
+| 2 | `corrupt` ve ölçüm altyapısı | v0.3.0 |
+| 3 | Düzenleme listesi, aday bulma, rapor, `scan` | v0.4.0 |
+| 4 | PNG onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
+| 5 | JPEG onarımı | v0.6.0 |
+| 6 | GIF ve BMP onarımı | v0.7.0 |
+| 7 | Ekran, `ui` | v0.8.0 |
+| 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
+
+## 13. Riskler
+
+| Risk | Önlem |
+|---|---|
+| Tek büyük IDAT içinde çok sayıda ekleme olunca arama patlayabilir | Faz 4'te önce bu denenir. Yetmezse otomatik kısım daraltılır, kalanı ekrana bırakılır |
+| JPEG'de yanlış silme de "açılan" görsel üretebilir | Blok sayısı denetimi, sonuç en fazla AÇILIYOR, ekranda önizleme |
+| Saf Python JPEG'de yavaş kalabilir | Süre bütçesi, ara noktalardan devam; yetmezse kritik kısım için derlenmiş modül değerlendirilir |
+| Klasör OneDrive içinde, `.git` kilitlenebilir | Sorun çıkarsa repo OneDrive dışına taşınır |
+
+## 14. Kararlar
+
+**Kullanıcının kararları:** NeedFix repo'sunda çalışmak, düzenli commit'lerle ilerlemek, otomatik + ekran.
+
+**Söylenip itiraz gelmeyenler:** Python, önce görseller (PNG, JPEG, GIF, BMP), noreply e-posta, bu klasörde çalışmak.
+
+**Bizim önerimiz, onayla kesinleşir:**
+
+- Kullanıcıya görünen metinler Türkçe ve tek yerde toplanır, İngilizce sonradan eklenebilir.
+- Kod ve commit mesajları İngilizce (`feat:`, `fix:`, `test:`), README iki dilde.
+- Lisans MIT.
+- Commit'ler doğrudan `main`'e atılır, push her faz sonunda yapılır.
+
+**Geliştiriciye bırakılanlar:** Puanlama ağırlıkları ve eşikler, aramanın iç veri yapıları, JSON raporun alan adları, ekranın uç noktaları, test araçlarının ayarları.
