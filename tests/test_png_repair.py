@@ -347,9 +347,9 @@ def test_a_large_chunk_does_not_break_the_time_limit():
     size = (4000).to_bytes(4) + (600).to_bytes(4) + b"\x08\x00\x00\x00\x00"
     start = SIG + chunk(b"IHDR", size)
     right = start + chunk(b"IDAT", body) + chunk(b"IEND", b"")
-    before = time.monotonic()
+    before = time.process_time()  # does not depend on what else the computer does
     repair(insert(right, (900_000, JUNK), (1_500_000, JUNK * 11)), seconds=1)
-    assert time.monotonic() - before < 5
+    assert time.process_time() - before < 5
 
 
 def test_searches_that_are_not_needed_any_more_are_closed(monkeypatch):

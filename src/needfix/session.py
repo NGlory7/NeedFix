@@ -8,7 +8,6 @@ dropped when the person has decided something else in the meantime.
 """
 
 import io
-import multiprocessing
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -30,7 +29,7 @@ from needfix.formats.png_stream import Header, StreamCheck
 from needfix.identify import FileType
 from needfix.painting import paint
 from needfix.search import Step
-from needfix.workers import CONTEXT, DEFAULT_JOBS, MAX_JOBS, ignore_interrupts
+from needfix.workers import CONTEXT, DEFAULT_JOBS, MAX_JOBS, end_pool, ignore_interrupts
 
 DEFAULT_BUDGET = 20.0
 MAX_CHOICES = 12
@@ -208,9 +207,9 @@ class _Helpers:
                 future.cancel()
 
     def close(self) -> None:
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            end_pool(pool)
 
 
 # --- places ------------------------------------------------------------------
@@ -288,7 +287,6 @@ class Session:
         """The latest view, because it takes a while to unpack a large picture."""
         self._helpers: _Helpers | None = None
         self._thread = threading.Thread(target=self._run, name="needfix-session", daemon=True)
-        self._others = set(multiprocessing.active_children())
 
     # What the person can do.
 
@@ -301,19 +299,8 @@ class Session:
             self._closed = True
             self._version += 1
             self._changed.notify_all()
-        self._stop_workers()
         if self._thread.is_alive():
-            self._thread.join(_LONGEST_END)
-            self._stop_workers()  # it may just have started new ones
-
-    def _stop_workers(self) -> None:
-        if self._helpers:
-            self._helpers.close()
-        workers = set(multiprocessing.active_children()) - self._others
-        for worker in workers:
-            worker.terminate()
-        for worker in workers:
-            worker.join()
+            self._thread.join(_LONGEST_END)  # it ends its own processes
 
     def wait(self, version: int, seconds: float) -> View:
         """The view as soon as it is newer than the version, or when the time is up."""
@@ -601,6 +588,12 @@ class Session:
     # The thread.
 
     def _run(self) -> None:
+        try:
+            self._loop()
+        finally:
+            self._forget_helpers()
+
+    def _loop(self) -> None:
         while True:
             with self._changed:
                 self._changed.wait_for(
@@ -680,13 +673,18 @@ class Session:
 
     def _helpers_for(self, problem: ManyPieces) -> _Helpers:
         if self._helpers is None or self._helpers.problem is not problem:
-            if self._helpers:
-                self._helpers.close()
+            self._forget_helpers()
             self._helpers = _Helpers(problem, self._jobs)
         return self._helpers
 
+    def _forget_helpers(self) -> None:
+        if self._helpers:
+            self._helpers.close()
+            self._helpers = None
+
     def _examine(self, state: _State, current: Callable[[], bool]) -> _State:
         """Let the engine try alone, as far as it gets."""
+        self._forget_helpers()  # they only know the last chunk
         pairs = _pairs(state.fixed)
         deadline = time.monotonic() + self._budget
         result, puzzle = repair_with_puzzle(

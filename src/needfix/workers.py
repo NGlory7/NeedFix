@@ -18,6 +18,18 @@ def ignore_interrupts() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
+def end_pool(pool: ProcessPoolExecutor) -> None:
+    """End the processes of a pool at once, whatever they are doing.
+
+    Only the pool itself waits for them. If two threads wait for one process, Python can
+    take it for running for ever.
+    """
+    processes: dict[int, multiprocessing.Process] = getattr(pool, "_processes", None) or {}
+    for process in list(processes.values()):
+        process.terminate()
+    pool.shutdown(cancel_futures=True)
+
+
 def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]:
     """Apply a function of a module to every item, in order, with several processes."""
     if jobs == 1:
