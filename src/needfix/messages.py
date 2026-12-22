@@ -8,6 +8,20 @@ DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır ve hasarın yerini 
 COMMAND_HELP = "çalıştırılacak komut"
 FILE_HELP = "incelenecek dosya"
 IDENTIFY_HELP = "dosyanın türünü ve kanıtlarını gösterir"
+CORRUPT_HELP = "sağlam bir dosyayı bilerek bozar ve ne yaptığını kaydeder"
+HEALTHY_FILE_HELP = "bozulacak sağlam dosya; bu dosya değişmez"
+SEED_HELP = "aynı sayı her zaman aynı hasarı üretir"
+COUNT_HELP = "eklenecek çöp sayısı (varsayılan: %(default)s)"
+MIN_HELP = "bir çöpün en az bayt sayısı (varsayılan: %(default)s)"
+MAX_HELP = "bir çöpün en fazla bayt sayısı (varsayılan: %(default)s)"
+HEADER_HELP = "ilk 10 bayttan 1-4 tanesini de değiştir"
+OUTPUT_HELP = "çıktı dosyası"
+FORCE_HELP = "var olan çıktı dosyasının üzerine yaz"
+
+NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
+BAD_LENGTH_RANGE = "Çöp uzunluğu en az 1 olmalı ve en az değeri en fazla değerini aşmamalı."
+NO_JUNK_STYLE = "En az bir çöp türü seçilmeli."
+TOO_MANY_INSERTIONS = "Dosya bu kadar çok çöp eklemek için çok küçük."
 
 
 def error(problem: Exception) -> str:
@@ -67,4 +81,13 @@ def identification(result: Identification) -> str:
         f"Tür   : {result.best.type.name}\n"
         f"İmza  : {signature(result.best.signature)}\n"
         f"İzler : {', '.join(result.best.clues) or 'yok'}"
+    )
+
+
+def corrupted(output: Path, truth: Path, insertions: int, junk: int, changed: int) -> str:
+    return (
+        f"Eklenen : {insertions} yerde {junk} çöp bayt\n"
+        f"Başlık  : {changed} bayt değiştirildi\n"
+        f"Çıktı   : {output}\n"
+        f"Kayıt   : {truth}"
     )

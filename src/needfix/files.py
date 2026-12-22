@@ -31,11 +31,8 @@ def read_input(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> bytes:
     return data
 
 
-def write_output(path: Path, data: bytes, *, source: Path, force: bool = False) -> None:
-    """Write data in one step, so a failure never leaves a partial file behind.
-
-    The source file is never overwritten; other files only with force.
-    """
+def check_output(path: Path, *, source: Path, force: bool = False) -> None:
+    """Refuse to overwrite the source file, and any other file without force."""
     if path.is_dir():
         raise NeedFixError(messages.is_a_folder(path))
     if path.exists():
@@ -43,6 +40,11 @@ def write_output(path: Path, data: bytes, *, source: Path, force: bool = False) 
             raise NeedFixError(messages.would_overwrite_input(path))
         if not force:
             raise NeedFixError(messages.already_exists(path))
+
+
+def write_output(path: Path, data: bytes, *, source: Path, force: bool = False) -> None:
+    """Write data in one step, so a failure never leaves a partial file behind."""
+    check_output(path, source=source, force=force)
     # A plain open keeps the user's default permissions, unlike tempfile.
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
