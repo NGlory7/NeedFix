@@ -1,8 +1,9 @@
 """Every text shown to the user, in Turkish."""
 
+from collections.abc import Mapping
 from pathlib import Path
 
-from needfix.identify import Identification, SignatureMatch
+from needfix.identify import FileType, Identification, SignatureMatch
 
 DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır ve hasarın yerini bulur."
 COMMAND_HELP = "çalıştırılacak komut"
@@ -17,6 +18,9 @@ MAX_HELP = "bir çöpün en fazla bayt sayısı (varsayılan: %(default)s)"
 HEADER_HELP = "ilk 10 bayttan 1-4 tanesini de değiştir"
 OUTPUT_HELP = "çıktı dosyası"
 FORCE_HELP = "var olan çıktı dosyasının üzerine yaz"
+BENCH_HELP = "klasördeki görselleri bozup başarıyı ölçer"
+BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişmez"
+BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: %(default)s)"
 
 NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
 BAD_LENGTH_RANGE = "Çöp uzunluğu en az 1 olmalı ve en az değeri en fazla değerini aşmamalı."
@@ -38,6 +42,14 @@ def not_found(path: Path) -> str:
 
 def is_a_folder(path: Path) -> str:
     return f"Bu bir klasör, dosya değil: {path}"
+
+
+def not_a_folder(path: Path) -> str:
+    return f"Klasör bulunamadı: {path}"
+
+
+def no_images(path: Path) -> str:
+    return f"Klasörde ölçüme uygun görsel yok (5 KB - 2 MB, PNG/JPEG/GIF/BMP): {path}"
 
 
 def is_empty(path: Path) -> str:
@@ -91,3 +103,20 @@ def corrupted(output: Path, truth: Path, insertions: int, junk: int, changed: in
         f"Çıktı   : {output}\n"
         f"Kayıt   : {truth}"
     )
+
+
+_JUNK_STYLES = {"random": "rastgele", "repeated-byte": "tek bayt", "pattern": "desen"}
+
+
+def bench(recognised: Mapping[tuple[str, str], tuple[int, int]]) -> str:
+    lines = [
+        "Tür tanıma başarısı (10 çöp ve bozuk başlık)",
+        "",
+        "Tür   " + "".join(f"{label:>18}" for label in _JUNK_STYLES.values()),
+    ]
+    for file_type in FileType:
+        cells = [recognised.get((file_type, style), (0, 0)) for style in _JUNK_STYLES]
+        if any(total for _, total in cells):
+            shown = (f"{hits}/{total} (%{100 * hits / total:.1f})" for hits, total in cells)
+            lines.append(f"{file_type.name:<6}" + "".join(f"{cell:>18}" for cell in shown))
+    return "\n".join(lines)

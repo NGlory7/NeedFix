@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from needfix import __version__, messages
+from needfix.bench import iter_cases, run_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.files import NeedFixError, check_output, read_input, write_output
 from needfix.identify import identify
@@ -47,6 +48,15 @@ def _corrupt(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _bench(args: argparse.Namespace) -> int:
+    summary = run_bench(iter_cases(args.folder, args.seed))
+    if not summary.recognised:
+        raise NeedFixError(messages.no_images(args.folder))
+    counts = {(str(kind), str(style)): c for (kind, style), c in summary.recognised.items()}
+    print(messages.bench(counts))
+    return EXIT_OK
+
+
 def _json_bytes(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
@@ -70,6 +80,11 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument("-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_HELP)
     command.add_argument("--force", action="store_true", help=messages.FORCE_HELP)
     command.set_defaults(run=_corrupt)
+
+    command = commands.add_parser("bench", help=messages.BENCH_HELP)
+    command.add_argument("folder", type=Path, metavar="KLASÖR", help=messages.BENCH_FOLDER_HELP)
+    command.add_argument("--seed", type=int, default=1, metavar="N", help=messages.BENCH_SEED_HELP)
+    command.set_defaults(run=_bench)
     return parser
 
 
