@@ -6,8 +6,8 @@ NeedFix takes an image file whose bytes have been mixed with junk, works out
 what kind of file it is, finds the damage and repairs it. The idea comes from a CTF
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
-**Status:** early development. NeedFix repairs PNG files with a damaged header and at
-most two pieces of junk in each chunk.
+**Status:** early development. NeedFix repairs PNG files with a damaged header and a few
+pieces of junk. The more junk there is, the more often the result is only partial.
 
 ## Principles
 
@@ -79,10 +79,19 @@ result (`Sonuç`) is one of these:
 
 Data behind the end of the picture is not copied, but its place and size are reported,
 because it may be hidden there on purpose. `--report R.json` writes every single edit
-as JSON, `--budget 120` allows a longer search than 60 seconds.
+as JSON, `--budget 120` allows a longer search than 60 seconds, and `--jobs 4` limits
+the number of processes.
 
-Known limit: a chunk with three or more pieces of junk is not solved yet. Most PNG
-files keep the whole picture in one chunk, so this is about the file as a whole.
+Up to two pieces of junk in a chunk are found with its checksum alone. For more, NeedFix
+unpacks the picture step by step: behind junk the rows turn into noise, so it looks for
+the deletions that calm the picture. The checksum of the picture data proves the result.
+
+Known limits:
+
+- Many pieces of junk in one chunk are often not solved completely, see the measurement
+  below. Most PNG files keep the whole picture in one chunk.
+- More than two pieces in a chunk are not solved for interlaced pictures and for 16 bits
+  per colour, and pieces longer than 64 bytes are only found if at most two are left.
 
 `needfix scan FILE` shows which chunks of a PNG file are damaged and, where the
 file reveals it, how many bytes too many they hold:
@@ -135,9 +144,14 @@ that came back byte for byte:
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
 | 2 | 100/100 | 100/100 | 100/100 | 0 |
+| 3 | 19/25 | 13/25 | 16/25 | 0 |
+| 4 | 4/10 | 7/10 | 3/10 | 0 |
+| 6 | 1/10 | 2/10 | 0/10 | 0 |
+| 10 | 0/10 | 1/10 | 1/10 | 0 |
 
-Half of the repairs took at most 0.1 seconds, the longest one 43 seconds (a chunk of
-1.7 MB).
+Three and more insertions were measured with fewer files, one process and 60 seconds for
+each file; `repair` uses up to 8 processes. The settings of the search were chosen with
+files from the same folder, so expect less on other pictures.
 
 ### Measured recognition
 

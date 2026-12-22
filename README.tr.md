@@ -6,8 +6,8 @@ NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü
 hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle silinerek
 çözüldüğü bir CTF sorusundan geldi.
 
-**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve her parçasında en fazla iki
-çöp bulunan PNG dosyalarını onarır.
+**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine birkaç çöp karışmış PNG
+dosyalarını onarır. Çöp sayısı arttıkça sonuç daha sık kısmi kalır.
 
 ## İlkeler
 
@@ -74,10 +74,18 @@ Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
 
 Görselin bitişinden sonraki veri çıktıya alınmaz, ama bilerek saklanmış olabileceği
 için yeri ve boyutu bildirilir. `--report R.json` her düzenlemeyi JSON olarak yazar,
-`--budget 120` 60 saniyeden uzun aramaya izin verir.
+`--budget 120` 60 saniyeden uzun aramaya izin verir, `--jobs 4` işlem sayısını sınırlar.
 
-Bilinen sınır: Üç veya daha çok çöp bulunan parça henüz çözülmüyor. PNG dosyalarının
-çoğu bütün görseli tek parçada tuttuğu için bu, dosyanın tamamı için geçerlidir.
+Bir parçadaki en fazla iki çöp yalnızca sağlama toplamıyla bulunur. Daha fazlasında
+NeedFix görseli adım adım açar: çöpten sonra satırlar karıncalanır, bu yüzden görseli
+sakinleştiren silmeler aranır. Sonucu görsel verisinin kendi sağlama toplamı kanıtlar.
+
+Bilinen sınırlar:
+
+- Bir parçada çok sayıda çöp varsa çoğu zaman tamamı çözülemez, aşağıdaki ölçüme bak. PNG
+  dosyalarının çoğu bütün görseli tek parçada tutar.
+- Geçmeli ve renk başına 16 bitlik görsellerde bir parçada ikiden çok çöp çözülmez. 64
+  bayttan uzun çöpler ancak en fazla iki çöp kaldığında bulunur.
 
 `needfix scan DOSYA`, bir PNG dosyasında hangi parçaların bozuk olduğunu ve
 dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
@@ -128,8 +136,14 @@ geri gelen dosyalar sayıldı:
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
 | 2 | 100/100 | 100/100 | 100/100 | 0 |
+| 3 | 19/25 | 13/25 | 16/25 | 0 |
+| 4 | 4/10 | 7/10 | 3/10 | 0 |
+| 6 | 1/10 | 2/10 | 0/10 | 0 |
+| 10 | 0/10 | 1/10 | 1/10 | 0 |
 
-Onarımların yarısı en fazla 0,1 saniye, en uzunu 43 saniye sürdü (1,7 MB'lık parça).
+Üç ve daha çok çöp, daha az dosyayla, dosya başına tek işlem ve 60 saniyeyle ölçüldü;
+`repair` en fazla 8 işlem kullanır. Aramanın ayarları aynı klasördeki dosyalarla seçildi,
+bu yüzden başka görsellerde daha düşük oran beklenmelidir.
 
 ### Ölçülen tanıma başarısı
 
