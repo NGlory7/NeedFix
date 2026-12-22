@@ -1,3 +1,5 @@
+import tracemalloc
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -51,3 +53,13 @@ def test_hints_describe_the_data(data, start, end):
         assert start <= hint.offset and hint.offset + hint.length <= min(end, len(data))
         repeated = (hint.unit * hint.length)[: hint.length]
         assert data[hint.offset : hint.offset + hint.length] == repeated
+
+
+def test_long_runs_do_not_fill_the_memory():
+    data = bytes(3_000_000)
+    tracemalloc.start()
+    try:
+        assert find_repeats(data) == (RepeatHint(0, len(data), b"\0"),)
+        assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    finally:
+        tracemalloc.stop()

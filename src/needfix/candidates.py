@@ -23,7 +23,8 @@ def _pattern(min_length: int) -> re.Pattern[bytes]:
     options = []
     for size in range(1, _MAX_UNIT + 1):
         count = max(_MIN_COUNT, -(-min_length // size))
-        options.append(rb"(%b)\%d{%d,}" % (b"." * size, size, count - 1))
+        # A fixed count: an open one stores a step for every repeat of a long run.
+        options.append(rb"(%b)\%d{%d}" % (b"." * size, size, count - 1))
     return re.compile(b"|".join(options), re.DOTALL)
 
 
