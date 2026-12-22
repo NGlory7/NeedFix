@@ -105,6 +105,10 @@ def cannot_write(path: Path, error: OSError) -> str:
     return f"Dosya yazılamadı: {path} ({_reason(error)})"
 
 
+def no_folder(path: Path) -> str:
+    return f"Çıktının yazılacağı klasör yok: {path}"
+
+
 def would_overwrite_input(path: Path) -> str:
     return f"Çıktı, girdi dosyasının üzerine yazılamaz: {path}"
 
@@ -218,7 +222,9 @@ def repair_trailing(offset: int, size: int) -> str:
 
 
 def repair_left_out(offset: int, size: int) -> str:
-    return f"Atlanan : onarılamayan {size} baytlık parça (0x{offset:08X}), çıktıya alınmadı"
+    return (
+        f"Atlanan : {size} bayt (0x{offset:08X}), onarılamayan bir parça olabilir, çıktıya alınmadı"
+    )
 
 
 def repair_outcome(outcome: Outcome, passed: int, total: int) -> str:
@@ -230,8 +236,8 @@ def repair_unsolved(region: Region) -> str:
     return f"  0x{region.offset:08X}  {label:<10}  {region.length} bayt"
 
 
-def repair_output(path: Path) -> str:
-    return f"Çıktı   : {path}"
+def repair_output(path: Path | None) -> str:
+    return f"Çıktı   : {path or 'yazılmadı'}"
 
 
 def scan_type(file_type: FileType, match: SignatureMatch) -> str:

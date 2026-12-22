@@ -14,7 +14,9 @@ from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wai
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from needfix.workers import ignore_interrupts
+from needfix.workers import MAX_JOBS, ignore_interrupts
+
+_LONGEST_WAIT = 3600.0  # the system cannot wait for any number of seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,13 +91,14 @@ class Search[T, R]:
             return
 
         others = set(multiprocessing.active_children())
-        pool = ProcessPoolExecutor(self.jobs, initializer=_start_worker, initargs=(self.problem,))
+        jobs = min(self.jobs, MAX_JOBS)
+        pool = ProcessPoolExecutor(jobs, initializer=_start_worker, initargs=(self.problem,))
         running: set[Future[Step[T, R]]] = set()
         try:
             while (left := self.deadline - time.monotonic()) > 0 and (queue or running):
-                while queue and len(running) < self.jobs:
+                while queue and len(running) < jobs:
                     running.add(pool.submit(_work, heapq.heappop(queue)[2]))
-                done, running = wait(running, left, FIRST_COMPLETED)
+                done, running = wait(running, min(left, _LONGEST_WAIT), FIRST_COMPLETED)
                 steps = [future.result() for future in done]
                 for step in steps:
                     add(step.tasks)

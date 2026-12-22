@@ -135,9 +135,9 @@ def render_repair(
             lines.append(messages.repair_left_out(edit.offset, edit.length))
 
     lines.append(messages.repair_outcome(result.outcome, result.checks_passed, result.checks_total))
-    if output:
+    if output or result.edits:
         lines.append(messages.repair_output(output))
-    elif not result.edits:
+    else:
         lines.append(messages.NO_CHANGE)
     if result.unsolved:
         lines += ["", messages.UNSOLVED_TITLE]

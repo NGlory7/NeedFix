@@ -4,9 +4,10 @@ import subprocess
 import sys
 
 import pytest
-from images import jpeg, png
+from images import chunk, jpeg, png
 
 from needfix.cli import main
+from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.edits import Edit, EditKind, EditState, Evidence, apply_edits
 from needfix.formats import analyze
 from needfix.identify import FileType
@@ -177,3 +178,45 @@ def test_interrupt_ends_the_other_processes(tmp_path):
     done = subprocess.run(command, capture_output=True, timeout=50, check=False)
     assert done.returncode == 130 and b"Traceback" not in done.stderr
     assert not (tmp_path / "a.fixed.png").exists()
+
+
+@pytest.mark.parametrize("option", ["-o", "--report"])
+def test_missing_folder_is_noticed_before_the_search(source, tmp_path, option, monkeypatch, capsys):
+    monkeypatch.setattr("needfix.cli.repair", lambda *_: pytest.fail("searched too early"))
+    assert main(["repair", str(source), option, str(tmp_path / "yok" / "x")]) == 2
+    assert "yok" in capsys.readouterr().err and files(tmp_path) == ["bozuk"]
+
+
+def test_result_is_shown_even_if_the_report_cannot_be_written(
+    source, tmp_path, monkeypatch, capsys
+):
+    from needfix import cli
+    from needfix.files import NeedFixError
+
+    write = cli.write_output
+
+    def fail_for_reports(path, *args, **options):
+        if path.suffix == ".json":
+            raise NeedFixError("rapor yazılamadı")
+        write(path, *args, **options)
+
+    monkeypatch.setattr(cli, "write_output", fail_for_reports)
+    assert main(["repair", str(source), "--report", str(tmp_path / "r.json")]) == 2
+    captured = capsys.readouterr()
+    assert "DOĞRULANDI" in captured.out and "rapor yazılamadı" in captured.err
+
+
+def test_failed_repair_says_that_nothing_was_written(tmp_path, capsys):
+    source = tmp_path / "a"
+    source.write_bytes(JUNK + png()[:33] + chunk(b"IDAT", b"nonsense") + png()[-12:])
+    assert main(["repair", str(source), "--budget", "3"]) == 3
+    assert "yazılmadı" in capsys.readouterr().out and files(tmp_path) == ["a"]
+
+
+@pytest.mark.parametrize("options", [["--jobs", "500"], ["--budget", "1e12"]])
+def test_extreme_options_work(tmp_path, options):
+    source = tmp_path / "a"
+    damaged = corrupt(png(idat_size=10**9), CorruptionOptions(seed=2, insertions=3))
+    source.write_bytes(damaged.data)
+    assert main(["repair", str(source), "--jobs", "2", *options]) == 0
+    assert (tmp_path / "a.fixed.png").read_bytes() == png(idat_size=10**9)

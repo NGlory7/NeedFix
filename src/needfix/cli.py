@@ -137,10 +137,10 @@ def _repair(args: argparse.Namespace) -> int:
     report = _json_bytes(repair_to_json(file_type, result, written))
     if written:
         write_output(written, result.data, source=source, force=args.force)
-    if args.report:
-        write_output(args.report, report, source=source, force=args.force)
     match = next(c.signature for c in identification.candidates if c.type is file_type)
     print(render_repair(file_type, match, result, written))
+    if args.report:
+        write_output(args.report, report, source=source, force=args.force)
     return _REPAIR_EXIT_CODES[result.outcome]
 
 

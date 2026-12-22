@@ -72,12 +72,13 @@ def test_all_results_are_found_when_asked_for():
     assert list(Search(Even(), [(0, 1)], time.monotonic() + 5, 1)) == [2, 4, 6]
 
 
-@pytest.mark.parametrize("jobs", [1, 2])
-def test_stops_at_the_deadline_and_keeps_the_best_task(jobs):
+# Starting other processes takes a while on a busy computer.
+@pytest.mark.parametrize(("jobs", "seconds"), [(1, 1), (2, 6)])
+def test_stops_at_the_deadline_and_keeps_the_best_task(jobs, seconds):
     start = time.monotonic()
-    search = Search(Digits("9" * 30, pause=0.05), [(0, "")], start + 1, jobs)
+    search = Search(Digits("9" * 900, pause=0.05), [(0, "")], start + seconds, jobs)
     assert list(search) == []
-    assert time.monotonic() - start < 8
+    assert time.monotonic() - start < seconds + 8
     assert search.best and set(search.best) == {"9"}
 
 

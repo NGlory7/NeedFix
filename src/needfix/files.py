@@ -35,6 +35,8 @@ def check_output(path: Path, *, source: Path, force: bool = False) -> None:
     """Refuse to overwrite the source file, and any other file without force."""
     if path.is_dir():
         raise NeedFixError(messages.is_a_folder(path))
+    if not path.parent.is_dir():
+        raise NeedFixError(messages.no_folder(path.parent))
     if path.exists():
         if os.path.samefile(path, source):
             raise NeedFixError(messages.would_overwrite_input(path))
