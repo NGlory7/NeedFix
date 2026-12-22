@@ -1,10 +1,12 @@
 """Collect what is known about a file and present it as text or JSON."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from needfix import messages
 from needfix.candidates import RepeatHint, find_repeats
-from needfix.formats import Structure, analyze
+from needfix.edits import EditKind, Evidence
+from needfix.formats import Outcome, RepairResult, Structure, analyze
 from needfix.identify import FileType, Identification, SignatureMatch, identify
 
 _MAX_HINTS = 20
@@ -99,5 +101,73 @@ def to_json(report: ScanReport) -> dict[str, object]:
         "hints": [
             {"offset": hint.offset, "length": hint.length, "unit": hint.unit.hex()}
             for hint in report.hints
+        ],
+    }
+
+
+_LEFT_OUT = ("damaged-chunk", "unreadable")
+
+
+def render_repair(
+    file_type: FileType, match: SignatureMatch, result: RepairResult, output: Path | None
+) -> str:
+    """Tell what was changed and how sure the result is."""
+    lines = [messages.repair_type(file_type, match)]
+    if result.outcome is Outcome.VERIFIED and not result.edits:
+        return "\n".join([*lines, messages.NOTHING_TO_REPAIR])
+
+    deleted = [e for e in result.edits if e.kind is EditKind.DELETE and e.reason == "junk"]
+    if deleted:
+        certain = sum(edit.evidence is Evidence.CERTAIN for edit in deleted)
+        size = sum(edit.length for edit in deleted)
+        lines.append(messages.repair_deleted(len(deleted), size, certain, len(deleted) - certain))
+    for kind, describe in (
+        (EditKind.REPLACE, messages.repair_changed),
+        (EditKind.INSERT, messages.repair_added),
+    ):
+        edits = [edit for edit in result.edits if edit.kind is kind]
+        if edits:
+            lines.append(describe(len(edits), sum(len(edit.data) for edit in edits)))
+    for edit in result.edits:
+        if edit.reason == "trailing":
+            lines.append(messages.repair_trailing(edit.offset, edit.length))
+        elif edit.reason in _LEFT_OUT:
+            lines.append(messages.repair_left_out(edit.offset, edit.length))
+
+    lines.append(messages.repair_outcome(result.outcome, result.checks_passed, result.checks_total))
+    if output:
+        lines.append(messages.repair_output(output))
+    elif not result.edits:
+        lines.append(messages.NO_CHANGE)
+    if result.unsolved:
+        lines += ["", messages.UNSOLVED_TITLE]
+        lines += [messages.repair_unsolved(region) for region in result.unsolved]
+    return "\n".join(lines)
+
+
+def repair_to_json(
+    file_type: FileType, result: RepairResult, output: Path | None
+) -> dict[str, object]:
+    return {
+        "type": str(file_type),
+        "outcome": str(result.outcome),
+        "checks_passed": result.checks_passed,
+        "checks_total": result.checks_total,
+        "output": output and str(output),
+        "edits": [
+            {
+                "kind": str(edit.kind),
+                "offset": edit.offset,
+                "length": edit.length,
+                "data": edit.data.hex(),
+                "reason": edit.reason,
+                "evidence": str(edit.evidence),
+                "state": str(edit.state),
+            }
+            for edit in result.edits
+        ],
+        "unsolved": [
+            {"label": region.label, "offset": region.offset, "length": region.length}
+            for region in result.unsolved
         ],
     }

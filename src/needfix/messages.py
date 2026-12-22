@@ -4,10 +4,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from needfix.candidates import RepeatHint
-from needfix.formats.base import Region
+from needfix.formats.base import Outcome, Region
 from needfix.identify import FileType, Identification, SignatureMatch
 
-DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır ve hasarın yerini bulur."
+DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır, hasarın yerini bulur ve onarır."
 COMMAND_HELP = "çalıştırılacak komut"
 FILE_HELP = "incelenecek dosya"
 IDENTIFY_HELP = "dosyanın türünü ve kanıtlarını gösterir"
@@ -26,6 +26,8 @@ BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: 
 SCAN_HELP = "hasarın dosyanın neresinde olduğunu gösterir, hiçbir şeyi değiştirmez"
 TYPE_HELP = "türü kendin belirt, tanıma sonucu dikkate alınmaz"
 REPORT_HELP = "sonucu JSON olarak da yaz"
+REPAIR_HELP = "dosyayı onarır ve sonucu yeni bir dosyaya yazar; özgün dosya değişmez"
+BUDGET_HELP = "en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 
 STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
 INCOMPLETE = "PNG'nin zorunlu parçalarından biri eksik veya yanlış yerde."
@@ -35,6 +37,11 @@ HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
 BAD_LENGTH_RANGE = "Çöp uzunluğu en az 1 olmalı ve en az değeri en fazla değerini aşmamalı."
 NO_JUNK_STYLE = "En az bir çöp türü seçilmeli."
+BAD_BUDGET = "Süre sıfırdan büyük bir sayı olmalı."
+SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
+NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
+NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
+UNSOLVED_TITLE = "Çözülemeyen yerler:"
 TOO_MANY_INSERTIONS = "Dosya bu kadar çok çöp eklemek için çok küçük."
 
 
@@ -79,6 +86,10 @@ def too_many_pixels(width: int, height: int, limit: int) -> str:
         f"Görsel çok büyük: {width}x{height}. Sınır {limit // 1_000_000} megapiksel; "
         "böylece küçük bir dosya belleği dolduramaz."
     )
+
+
+def cannot_repair(file_type: FileType) -> str:
+    return f"{file_type.name} dosyaları henüz onarılamıyor."
 
 
 def cannot_read(path: Path, error: OSError) -> str:
@@ -146,6 +157,54 @@ def bench(recognised: Mapping[tuple[str, str], tuple[int, int]]) -> str:
 
 
 _LABELS = {"signature": "imza", "trailing": "dosya sonu", "unknown": "tanınmayan"}
+
+
+_OUTCOMES = {
+    Outcome.VERIFIED: "DOĞRULANDI, {passed}/{total} sağlama toplamı tutuyor",
+    Outcome.OPENS: "AÇILIYOR, ama her şeyi kanıtlayan bir sağlama toplamı yok",
+    Outcome.PARTIAL: "KISMİ, görselin yalnızca bir kısmı açılıyor ({passed}/{total} sağlama)",
+    Outcome.FAILED: "BAŞARISIZ, görselin hiçbir kısmı açılamadı",
+}
+
+
+def repair_type(file_type: FileType, match: SignatureMatch) -> str:
+    return f"Tür     : {file_type.name} (imza {signature(match)})"
+
+
+def repair_deleted(places: int, size: int, certain: int, probable: int) -> str:
+    evidence = [f"kesin {certain}"] if certain else []
+    if probable:
+        evidence.append(f"olası {probable}")
+    return f"Silinen : {places} yerde {size} bayt ({', '.join(evidence)})"
+
+
+def repair_changed(places: int, size: int) -> str:
+    return f"Değişen : {places} yerde {size} bayt"
+
+
+def repair_added(places: int, size: int) -> str:
+    return f"Eklenen : {places} yerde {size} bayt"
+
+
+def repair_trailing(offset: int, size: int) -> str:
+    return f"Fazlası : dosyanın sonunda {size} bayt daha var (0x{offset:08X}), çıktıya alınmadı"
+
+
+def repair_left_out(offset: int, size: int) -> str:
+    return f"Atlanan : onarılamayan {size} baytlık parça (0x{offset:08X}), çıktıya alınmadı"
+
+
+def repair_outcome(outcome: Outcome, passed: int, total: int) -> str:
+    return "Sonuç   : " + _OUTCOMES[outcome].format(passed=passed, total=total)
+
+
+def repair_unsolved(region: Region) -> str:
+    label = _LABELS.get(region.label, region.label)
+    return f"  0x{region.offset:08X}  {label:<10}  {region.length} bayt"
+
+
+def repair_output(path: Path) -> str:
+    return f"Çıktı   : {path}"
 
 
 def scan_type(file_type: FileType, match: SignatureMatch) -> str:

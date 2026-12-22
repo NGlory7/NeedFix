@@ -4,8 +4,10 @@ import argparse
 import errno
 import io
 import json
+import math
 import os
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -13,14 +15,21 @@ from needfix import __version__, messages
 from needfix.bench import iter_cases, run_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.files import NeedFixError, check_output, read_input, write_output
+from needfix.formats import Outcome, repair
 from needfix.identify import FileType, identify
-from needfix.report import render_text, scan, to_json
+from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
 
 EXIT_OK = 0
 EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 EXIT_INTERRUPTED = 130
+_REPAIR_EXIT_CODES = {
+    Outcome.VERIFIED: EXIT_OK,
+    Outcome.OPENS: EXIT_OK,
+    Outcome.PARTIAL: EXIT_DAMAGED,
+    Outcome.FAILED: EXIT_UNRECOGNISED,
+}
 
 
 def _identify(args: argparse.Namespace) -> int:
@@ -76,6 +85,41 @@ def _scan(args: argparse.Namespace) -> int:
     return EXIT_OK if report.is_healthy else EXIT_DAMAGED
 
 
+def _repair(args: argparse.Namespace) -> int:
+    source: Path = args.file
+    if not 0 < args.budget < math.inf:
+        raise NeedFixError(messages.BAD_BUDGET)
+    data = read_input(source)
+    output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
+    # Check the outputs first, so that nobody waits a minute for a refusal.
+    check_output(output, source=source, force=args.force)
+    if args.report:
+        check_output(args.report, source=source, force=args.force)
+        if output.resolve() == args.report.resolve():
+            raise NeedFixError(messages.SAME_OUTPUTS)
+
+    identification = identify(data)
+    file_type: FileType | None = args.type
+    if file_type is None and identification.best:
+        file_type = identification.best.type
+    if file_type is None:
+        print(messages.identification(identification))
+        return EXIT_UNRECOGNISED
+    result = repair(file_type, data, time.monotonic() + args.budget)
+    if result is None:
+        raise NeedFixError(messages.cannot_repair(file_type))
+
+    written = output if result.edits and result.outcome is not Outcome.FAILED else None
+    report = _json_bytes(repair_to_json(file_type, result, written))
+    if written:
+        write_output(written, result.data, source=source, force=args.force)
+    if args.report:
+        write_output(args.report, report, source=source, force=args.force)
+    match = next(c.signature for c in identification.candidates if c.type is file_type)
+    print(render_repair(file_type, match, result, written))
+    return _REPAIR_EXIT_CODES[result.outcome]
+
+
 def _json_bytes(value: object) -> bytes:
     text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
     # File names may hold characters UTF-8 cannot express; JSON can escape those.
@@ -97,6 +141,17 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument("--report", type=Path, metavar="R.json", help=messages.REPORT_HELP)
     command.add_argument("--force", action="store_true", help=messages.FORCE_HELP)
     command.set_defaults(run=_scan)
+
+    command = commands.add_parser("repair", help=messages.REPAIR_HELP)
+    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
+    command.add_argument("-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_HELP)
+    command.add_argument("--type", type=FileType, choices=list(FileType), help=messages.TYPE_HELP)
+    command.add_argument("--report", type=Path, metavar="R.json", help=messages.REPORT_HELP)
+    command.add_argument(
+        "--budget", type=float, default=60, metavar="SANİYE", help=messages.BUDGET_HELP
+    )
+    command.add_argument("--force", action="store_true", help=messages.FORCE_HELP)
+    command.set_defaults(run=_repair)
 
     command = commands.add_parser("corrupt", help=messages.CORRUPT_HELP)
     command.add_argument("file", type=Path, metavar="DOSYA", help=messages.HEALTHY_FILE_HELP)
