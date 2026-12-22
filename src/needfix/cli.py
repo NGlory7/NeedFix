@@ -67,13 +67,22 @@ def _corrupt(args: argparse.Namespace) -> int:
 
 
 def _bench(args: argparse.Namespace) -> int:
-    if args.jobs < 1 or (args.limit is not None and args.limit < 1):
+    if any(number is not None and number < 1 for number in (args.limit, args.as_png)):
         raise NeedFixError(messages.NOT_POSITIVE)
+    _check_jobs(args.jobs)
+    _check_jobs(args.search_jobs)
     _check_budget(args.budget)
     types = REPAIRABLE if args.repair else frozenset(FileType)
-    cases = iter_cases(args.folder, args.seed, insertions=args.count, limit=args.limit, types=types)
+    cases = iter_cases(
+        args.folder,
+        args.seed,
+        insertions=args.count,
+        limit=args.limit,
+        types=types,
+        as_png=args.as_png,
+    )
     if args.repair:
-        repaired = run_repair_bench(cases, args.budget, args.jobs)
+        repaired = run_repair_bench(cases, args.budget, args.jobs, args.search_jobs)
         if not repaired.counts:
             raise NeedFixError(messages.no_images(args.folder))
         exact = {(str(k), str(s)): (c.exact, c.total) for (k, s), c in repaired.counts.items()}
@@ -197,6 +206,10 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument("--count", type=int, default=10, metavar="N", help=messages.COUNT_HELP)
     command.add_argument("--limit", type=int, metavar="N", help=messages.LIMIT_HELP)
     command.add_argument("--repair", action="store_true", help=messages.BENCH_REPAIR_HELP)
+    command.add_argument("--as-png", type=int, metavar="PİKSEL", help=messages.AS_PNG_HELP)
+    command.add_argument(
+        "--search-jobs", type=int, default=1, metavar="N", help=messages.SEARCH_JOBS_HELP
+    )
     command.add_argument(
         "--budget", type=float, default=60, metavar="SANİYE", help=messages.BUDGET_HELP
     )

@@ -5,7 +5,8 @@ from needfix.bench import iter_cases, run_bench, run_repair_bench
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, JunkStyle, corrupt
 from needfix.edits import apply_edits
-from needfix.formats import Outcome, RepairResult
+from needfix.formats import Outcome, RepairResult, analyze
+from needfix.formats.png_stream import Header
 from needfix.identify import FileType, identify
 
 
@@ -85,7 +86,7 @@ def test_exact_repairs_are_counted(tmp_path):
 
 
 def test_wrong_but_verified_is_counted_separately(tmp_path, monkeypatch):
-    def wrong(file_type, data, deadline):
+    def wrong(file_type, data, deadline, jobs):
         return RepairResult(Outcome.VERIFIED, b"wrong", (), (), 4, 4)
 
     monkeypatch.setattr("needfix.bench.repair", wrong)
@@ -129,7 +130,37 @@ def test_repair_bench_command(tmp_path, capsys):
     assert "1 çöp" in out and "1/1" in out and "Yanlış doğrulanan : 0" in out
 
 
-@pytest.mark.parametrize("option", ["--jobs=0", "--limit=0", "--budget=0", "--count=-1"])
+@pytest.mark.parametrize(
+    "option", ["--jobs=0", "--limit=0", "--budget=0", "--count=-1", "--as-png=0", "--search-jobs=0"]
+)
 def test_bad_numbers_are_user_errors(tmp_path, option, capsys):
     assert main(["bench", str(png_folder(tmp_path, 1)), "--repair", option]) == 2
     assert capsys.readouterr().err
+
+
+def test_photos_are_measured_as_png(tmp_path):
+    photo = SAMPLES[FileType.JPEG](320, 240)
+    (tmp_path / "a.jpg").write_bytes(photo)
+    cases = list(iter_cases(tmp_path, seed=1, insertions=1, as_png=100, types=[FileType.PNG]))
+    assert [case.style for case in cases] == list(JunkStyle)
+    for case in cases:
+        assert case.type is FileType.PNG
+        labels = [region.label for region in analyze(FileType.PNG, case.original).regions]
+        assert labels == ["signature", "IHDR", "IDAT #1", "IEND"]
+        assert Header.parse(case.original[16:29]) == Header(100, 75, 8, 2, False)
+    assert (tmp_path / "a.jpg").read_bytes() == photo
+    counts = run_repair_bench(cases, budget=20, jobs=1).counts
+    assert sum(count.exact for count in counts.values()) == 3
+
+
+def test_search_jobs_reach_the_repair(tmp_path, monkeypatch):
+    seen = []
+
+    def spy(file_type, data, deadline, jobs):
+        seen.append(jobs)
+        return RepairResult(Outcome.VERIFIED, data, (), (), 4, 4)
+
+    monkeypatch.setattr("needfix.bench.repair", spy)
+    cases = iter_cases(png_folder(tmp_path, 1), seed=1)
+    run_repair_bench(cases, budget=1, jobs=1, search_jobs=5)
+    assert seen and set(seen) == {5}
