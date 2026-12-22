@@ -6,6 +6,7 @@ compressed data becomes invalid. That shows where the junk is.
 
 import math
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 from typing import Self
@@ -16,6 +17,8 @@ from needfix.formats.png_stream import Header
 
 SEGMENT = 48
 """The picture is judged in pieces of this many bytes."""
+_BATCH = 64 * 1024
+"""Attempts are judged together until they have so many bytes."""
 _MODES = {1: "L", 2: "LA", 3: "RGB", 4: "RGBA"}
 
 _CALM_MEAN, _NOISE_MEAN = 6, 50
@@ -85,6 +88,44 @@ def judge(rows: bytes | bytearray, previous: bytes, layout: Layout) -> bytes:
         return b""
     missing = -len(rows) % layout.stride
     return roughness(unfilter(bytes(rows) + bytes(missing), previous, layout))[:count]
+
+
+def judge_all(attempts: Sequence[tuple[bytes, bytes]], layout: Layout) -> list[bytes]:
+    """The same as `judge` for many rows, each with the row above them.
+
+    All of them become one tall picture, because every call of Pillow takes a while. A
+    row without a filter gives each attempt its own row above.
+    """
+    result = []
+    batch: list[tuple[bytes, bytes]] = []
+    size = 0
+    for rows, previous in attempts:
+        batch.append((rows, previous))
+        size += len(rows) + layout.stride
+        if size >= _BATCH:
+            result += _judge_batch(batch, layout)
+            batch, size = [], 0
+    return result + _judge_batch(batch, layout)
+
+
+def _judge_batch(attempts: list[tuple[bytes, bytes]], layout: Layout) -> list[bytes]:
+    parts: list[bytes] = []
+    places = []
+    height = 0
+    for rows, previous in attempts:
+        parts += (b"\0", previous, rows, bytes(-len(rows) % layout.stride))
+        places.append(height)
+        height += 1 + -(-len(rows) // layout.stride)
+    if not parts:
+        return []
+    # The first row has nothing above it, so its roughness is missing: item i of the
+    # values belongs to row i + 1.
+    values = roughness(unfilter(b"".join(parts[2:]), parts[1], layout))
+    result = []
+    for (rows, _), place in zip(attempts, places, strict=True):
+        start = place * layout.segments
+        result.append(values[start : start + layout.judged(len(rows))])
+    return result
 
 
 def _distribution(values: bytes, mean: float) -> list[float]:

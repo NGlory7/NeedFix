@@ -5,7 +5,7 @@ import pytest
 from images import KINDS, png, png_of_kind
 from PIL import Image
 
-from needfix.formats.png_picture import CalmModel, Layout, roughness, unfilter
+from needfix.formats.png_picture import CalmModel, Layout, judge, judge_all, roughness, unfilter
 from needfix.formats.png_stream import Header
 
 
@@ -90,3 +90,30 @@ def test_score_can_continue():
 
 def test_matrix_modes_are_known_to_pillow():
     assert {"L", "LA", "RGB", "RGBA"} <= set(Image.MODES)
+
+
+def attempts(layout, count, seed):
+    """Rows as they come out of an unpacker: any number, and the last one incomplete."""
+    rng = random.Random(seed)
+    result = []
+    for _ in range(count):
+        size = rng.randrange(0, 4 * layout.stride)
+        rows = bytearray(rng.randbytes(size))
+        for start in range(0, size, layout.stride):
+            rows[start] = rng.randrange(5)
+        result.append((bytes(rows), rng.randbytes(layout.stride - 1)))
+    return result
+
+
+@pytest.mark.parametrize("colour", [0, 4, 2, 6])
+@pytest.mark.parametrize("width", [1, 90, 1500])
+def test_judging_together_gives_the_same_values(colour, width):
+    layout = Layout.of(Header(width, 50, 8, colour, False))
+    given = attempts(layout, 150, width + colour)
+    assert judge_all(given, layout) == [judge(rows, above, layout) for rows, above in given]
+
+
+def test_nothing_to_judge():
+    layout = Layout.of(Header(90, 50, 8, 2, False))
+    assert judge_all([], layout) == []
+    assert judge_all([(b"", bytes(270)), (b"\0" * 5, bytes(270))], layout) == [b"", b""]
