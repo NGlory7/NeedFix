@@ -34,7 +34,7 @@ Repository = "https://github.com/NGlory7/NeedFix"
 path = "src/needfix/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "README.md", "README.tr.md", "LICENSE"]
+include = ["src", "tests", "tools", "README.md", "README.tr.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

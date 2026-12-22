@@ -62,8 +62,9 @@ class Frame:
 def may_hold_chunk(raw: bytes) -> bool:
     """Whether a chunk may hide in these bytes, and nothing else would show its loss.
 
-    Junk can tear the name of a chunk apart, but its letters stay in order. A picture
-    without its header, its data or its end is never taken for complete.
+    Junk can tear the name of a chunk apart, but its letters stay in order. If the name
+    was overwritten, the length in front of it may still fit. A picture without its
+    header, its data or its end is never taken for complete.
     """
 
     def has_letters(name: bytes) -> bool:
@@ -74,7 +75,10 @@ def may_hold_chunk(raw: bytes) -> bool:
                 return False
         return True
 
-    return len(raw) >= _OVERHEAD and any(map(has_letters, _LOSABLE_NAMES))
+    if len(raw) < _OVERHEAD:
+        return False
+    fits = 0 < int.from_bytes(raw[:4]) == len(raw) - _OVERHEAD
+    return fits or any(map(has_letters, _LOSABLE_NAMES))
 
 
 def _delete(offset: int, length: int, reason: str = "junk") -> Edit:
