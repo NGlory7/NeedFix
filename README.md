@@ -3,10 +3,11 @@
 [Türkçe](README.tr.md)
 
 NeedFix takes an image file whose bytes have been mixed with junk, works out
-what kind of file it is, and finds the damage. The idea comes from a CTF
+what kind of file it is, finds the damage and repairs it. The idea comes from a CTF
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
-**Status:** early development. NeedFix does not repair files yet.
+**Status:** early development. NeedFix repairs PNG files with a damaged header and at
+most two pieces of junk in each chunk.
 
 ## Principles
 
@@ -23,10 +24,11 @@ challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 | 0.2 | `identify`: recognise the type of a damaged file |
 | 0.3 | `corrupt`, `bench`: reproducible damage and measurements |
 | 0.4 | `scan`: map the damage in a PNG file |
-| 0.5 | PNG repair |
-| 0.6 | JPEG repair |
-| 0.7 | GIF and BMP repair |
-| 0.8 | Review screen for uncertain regions |
+| 0.5 | `repair`: PNG files with little junk, proven by checksums |
+| 0.6 | PNG files with much junk, guided by the picture |
+| 0.7 | JPEG repair |
+| 0.8 | GIF and BMP repair |
+| 0.9 | Review screen for uncertain regions |
 
 ## Install
 
@@ -53,6 +55,34 @@ Tür   : PNG
 It says that the signature is complete once 3 junk bytes are skipped, and lists
 the structures found in the rest of the file. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
+
+`needfix repair FILE` repairs a PNG file and writes the result to a new file:
+
+```
+> needfix repair bozuk
+Tür     : PNG (imza 5/8, 3 bayt değişmiş veya eksik)
+Silinen : 2 yerde 22 bayt (kesin 2)
+Değişen : 3 yerde 3 bayt
+Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
+Çıktı   : bozuk.fixed.png
+```
+
+Here 22 bytes were deleted in 2 places and 3 bytes of the header were restored. The
+result (`Sonuç`) is one of these:
+
+| Result | Meaning | Exit code |
+|---|---|---|
+| DOĞRULANDI (verified) | Every checksum is right and the picture opens | 0 |
+| AÇILIYOR (opens) | The picture opens, but something could not be proven, such as a chunk that was left out | 0 |
+| KISMİ (partial) | Only a part of the picture opens; the unsolved places are listed | 1 |
+| BAŞARISIZ (failed) | Nothing of the picture opens; no file is written | 3 |
+
+Data behind the end of the picture is not copied, but its place and size are reported,
+because it may be hidden there on purpose. `--report R.json` writes every single edit
+as JSON, `--budget 120` allows a longer search than 60 seconds.
+
+Known limit: a chunk with three or more pieces of junk is not solved yet. Most PNG
+files keep the whole picture in one chunk, so this is about the file as a whole.
 
 `needfix scan FILE` shows which chunks of a PNG file are damaged and, where the
 file reveals it, how many bytes too many they hold:
@@ -91,6 +121,23 @@ overwrites 1 to 4 of the first 10 bytes.
 `needfix bench FOLDER` damages every image in a folder (10 insertions of 4 to 20
 bytes and a damaged header, once per kind of junk) and reports how many are still
 recognised.
+
+With `--repair` it measures the repair instead. `--count` sets the number of
+insertions and `--limit` the number of files.
+
+### Measured repair
+
+100 random PNG files of 5 KB to 2 MB below `C:/Windows/SystemApps` on one Windows 11
+computer, 2026-12-22, seed 1, damaged header, junk of 4-20 bytes. Counted are files
+that came back byte for byte:
+
+| Insertions per file | Random bytes | One byte repeated | Pattern repeated | Wrongly verified |
+|---|---|---|---|---|
+| 1 | 100/100 | 100/100 | 100/100 | 0 |
+| 2 | 100/100 | 100/100 | 100/100 | 0 |
+
+Half of the repairs took at most 0.1 seconds, the longest one 43 seconds (a chunk of
+1.7 MB).
 
 ### Measured recognition
 

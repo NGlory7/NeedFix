@@ -2,11 +2,12 @@
 
 [English](README.md)
 
-NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü tanır ve
-hasarın yerini bulur. Fikir, çöp baytların hex editöründe elle silinerek
+NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü tanır,
+hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle silinerek
 çözüldüğü bir CTF sorusundan geldi.
 
-**Durum:** geliştirme aşamasında. NeedFix henüz onarım yapmıyor.
+**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve her parçasında en fazla iki
+çöp bulunan PNG dosyalarını onarır.
 
 ## İlkeler
 
@@ -23,10 +24,11 @@ hasarın yerini bulur. Fikir, çöp baytların hex editöründe elle silinerek
 | 0.2 | `identify`: bozuk dosyanın türünü tanıma |
 | 0.3 | `corrupt`, `bench`: tekrar üretilebilir hasar ve ölçüm |
 | 0.4 | `scan`: PNG'deki hasarın haritası |
-| 0.5 | PNG onarımı |
-| 0.6 | JPEG onarımı |
-| 0.7 | GIF ve BMP onarımı |
-| 0.8 | Belirsiz yerler için onarım ekranı |
+| 0.5 | `repair`: az çöplü PNG'nin sağlama toplamlarıyla kanıtlanan onarımı |
+| 0.6 | Çok çöplü PNG'nin resme bakarak onarımı |
+| 0.7 | JPEG onarımı |
+| 0.8 | GIF ve BMP onarımı |
+| 0.9 | Belirsiz yerler için onarım ekranı |
 
 ## Kurulum
 
@@ -51,6 +53,31 @@ Tür   : PNG
 Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kalanında
 bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
+
+`needfix repair DOSYA`, bir PNG dosyasını onarır ve sonucu yeni bir dosyaya yazar:
+
+```
+> needfix repair bozuk
+Tür     : PNG (imza 5/8, 3 bayt değişmiş veya eksik)
+Silinen : 2 yerde 22 bayt (kesin 2)
+Değişen : 3 yerde 3 bayt
+Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
+Çıktı   : bozuk.fixed.png
+```
+
+| Sonuç | Anlamı | Çıkış kodu |
+|---|---|---|
+| DOĞRULANDI | Bütün sağlama toplamları tutuyor ve görsel açılıyor | 0 |
+| AÇILIYOR | Görsel açılıyor, ama kanıtlanamayan bir şey var; örneğin bir parça atlandı | 0 |
+| KISMİ | Görselin yalnızca bir kısmı açılıyor, çözülemeyen yerler listelenir | 1 |
+| BAŞARISIZ | Görselin hiçbir kısmı açılmıyor, dosya yazılmaz | 3 |
+
+Görselin bitişinden sonraki veri çıktıya alınmaz, ama bilerek saklanmış olabileceği
+için yeri ve boyutu bildirilir. `--report R.json` her düzenlemeyi JSON olarak yazar,
+`--budget 120` 60 saniyeden uzun aramaya izin verir.
+
+Bilinen sınır: Üç veya daha çok çöp bulunan parça henüz çözülmüyor. PNG dosyalarının
+çoğu bütün görseli tek parçada tuttuğu için bu, dosyanın tamamı için geçerlidir.
 
 `needfix scan DOSYA`, bir PNG dosyasında hangi parçaların bozuk olduğunu ve
 dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
@@ -87,6 +114,22 @@ ilk 10 bayttan 1-4 tanesini de değiştirir.
 
 `needfix bench KLASÖR`, klasördeki her görseli bozar (4-20 baytlık 10 ekleme ve
 bozuk başlık, her çöp türüyle bir kez) ve kaçının hâlâ tanındığını gösterir.
+
+`--repair` ile onarımı ölçer. `--count` eklenen çöp sayısını, `--limit` dosya sayısını
+belirler.
+
+### Ölçülen onarım başarısı
+
+Tek bir Windows 11 bilgisayarında, `C:/Windows/SystemApps` altından rastgele seçilen
+5 KB-2 MB arası 100 PNG, 2026-12-22, seed 1, bozuk başlık, 4-20 baytlık çöpler. Birebir
+geri gelen dosyalar sayıldı:
+
+| Dosya başına çöp | Rastgele bayt | Tek bayt tekrarı | Desen tekrarı | Yanlış doğrulanan |
+|---|---|---|---|---|
+| 1 | 100/100 | 100/100 | 100/100 | 0 |
+| 2 | 100/100 | 100/100 | 100/100 | 0 |
+
+Onarımların yarısı en fazla 0,1 saniye, en uzunu 43 saniye sürdü (1,7 MB'lık parça).
 
 ### Ölçülen tanıma başarısı
 
