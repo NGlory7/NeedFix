@@ -5,10 +5,10 @@ The CRC of the chunk decides. The content of the junk plays no role.
 
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from needfix.crc import Deletions, find_deletions, find_end, remove
+from needfix.crc import Window, find_deletions, find_end, remove
 from needfix.edits import Edit, Evidence, rewrite
 from needfix.formats.png import CHUNK_NAMES
 
@@ -111,7 +111,7 @@ def _between_name_and_crc(raw: bytes, expected: bytes | None) -> Iterator[ChunkF
 
 
 def _solutions(
-    raw: bytes, expected: bytes | None, deadline: float, window: tuple[int, int] | None
+    raw: bytes, expected: bytes | None, deadline: float, windows: Sequence[Window] | None
 ) -> Iterator[ChunkFix]:
     known = list(frames(raw, expected))
     crc = int.from_bytes(raw[-4:])
@@ -123,13 +123,13 @@ def _solutions(
 
     def cut(frame: Frame, end: int, crc: int, pieces: int) -> Iterator[tuple[bytes, list[Edit]]]:
         body = raw[frame.body : end]
-        found: list[Deletions] = find_deletions(
+        found = find_deletions(
             body,
             len(body) - frame.length,
             zlib.crc32(frame.name),
             crc,
             max_pieces=pieces,
-            window=window if frame.body == 8 else None,
+            windows=windows if frame.body == 8 else None,
             deadline=deadline,
         )
         for deletions in found:
@@ -209,13 +209,13 @@ def fix_chunk(
     raw: bytes,
     expected: bytes | None,
     deadline: float,
-    window: tuple[int, int] | None = None,
+    windows: Sequence[Window] | None = None,
 ) -> Iterator[ChunkFix]:
     """Find every repair that makes the CRC fit, those with the least junk first.
 
     `raw` is the chunk with any junk around it and `expected` its name, if known. The
     repairs are calculated one by one, because the later ones take much longer. The
-    `window` tells where in the content the first piece of junk starts, if that is known.
+    `windows` tell where in the content the first piece of junk starts, if that is known.
     """
     if expected == b"IEND":
         yield _fix_iend(raw)
@@ -223,7 +223,7 @@ def fix_chunk(
     if len(raw) < _OVERHEAD:
         return
     seen = set()
-    for solution in _solutions(raw, expected, deadline, window):
+    for solution in _solutions(raw, expected, deadline, windows):
         key = hash((solution.name, solution.content))
         if key not in seen:
             seen.add(key)

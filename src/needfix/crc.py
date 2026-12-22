@@ -7,14 +7,18 @@ out can be calculated without running the CRC over the data again.
 
 import sys
 import time
+import zlib
 from array import array
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cache
 from itertools import accumulate
 from operator import add, xor
 
 type Deletions = tuple[tuple[int, int], ...]
 """Offset and length of each stretch to delete, in ascending order."""
+
+type Window = tuple[int, int]
+"""The first and the last allowed offset."""
 
 _ONES = 0xFFFFFFFF
 _POLYNOMIAL = 0xEDB88320
@@ -65,9 +69,7 @@ def _is_leftmost(data: bytes, offset: int, length: int, low: int = 0) -> bool:
     return offset <= low or data[offset - 1] != data[offset + length - 1]
 
 
-def _one_piece(
-    data: bytes, surplus: int, start: int, end: int, window: tuple[int, int]
-) -> list[Deletions]:
+def _one_piece(data: bytes, surplus: int, start: int, end: int, window: Window) -> list[Deletions]:
     """Run the CRC forwards and backwards; the junk is where both meet."""
     backwards = array("I", [end])
     state = end
@@ -178,54 +180,56 @@ def _two_pieces(
     surplus: int,
     start: int,
     end: int,
-    window: tuple[int, int],
-    limit: int,
+    windows: Sequence[Window],
     deadline: float | None,
-) -> list[Deletions]:
+) -> Iterator[Deletions]:
     """Split the CRC into one part for each cut and look for parts that match."""
-    low, high = window
     plain = _contributions(data)
     both = _apply(_byte_tables(_up, surplus), plain)
     goal = end
     for _ in range(len(data) - surplus):
         goal = _down(goal)
     goal ^= start ^ both[-1]
-
-    found: list[Deletions] = []
-    before = [state ^ goal for state in plain[low : high + 1]]
     after = _to_planes(both)
-    middle = _to_planes(plain)
-    for first in range(1, surplus):
-        if deadline is not None and time.monotonic() > deadline:
-            break
-        second = surplus - first
-        middle = _up_all(middle)
-        # What is known after cutting `first` bytes at a, and before cutting the rest at b.
-        near: _Planes = tuple(p[low + first : high + first + 1] for p in middle)  # type: ignore[assignment]
-        left = list(map(xor, before, _from_planes(near)))
-        wanted = set(left)
-        right: _Planes = tuple(  # type: ignore[assignment]
-            _combine(m, a[second:]) for m, a in zip(middle, after, strict=True)
-        )
-        states = _from_planes(right)
-        if wanted.isdisjoint(states):
-            continue
-        hits = [(b, value) for b, value in enumerate(states) if value in wanted]
-        common = {value for _, value in hits}
-        cuts: dict[int, list[int]] = {}
-        for a, value in enumerate(left, low):
-            if value in common and _is_leftmost(data, a, first, low):
-                cuts.setdefault(value, []).append(a)
-        for b, value in hits:
-            if not _is_leftmost(data, b, second):
+
+    for low, high in windows:
+        before = [state ^ goal for state in plain[low : high + 1]]
+        middle = _to_planes(plain)
+        for first in range(1, surplus):
+            if deadline is not None and time.monotonic() > deadline:
+                return
+            second = surplus - first
+            middle = _up_all(middle)
+            # What is known after cutting `first` bytes at a, and before cutting the
+            # rest at b.
+            near = slice(low + first, high + first + 1)
+            left = list(
+                map(
+                    xor,
+                    before,
+                    _from_planes(
+                        (middle[0][near], middle[1][near], middle[2][near], middle[3][near])
+                    ),
+                )
+            )
+            wanted = set(left)
+            a, b, c, d = (_combine(m, x[second:]) for m, x in zip(middle, after, strict=True))
+            states = _from_planes((a, b, c, d))
+            if wanted.isdisjoint(states):
                 continue
-            for a in cuts.get(value, ()):
-                if a + first >= b:
-                    break
-                found.append(((a, first), (b, second)))
-                if len(found) == limit:
-                    return found
-    return found
+            hits = [(place, state) for place, state in enumerate(states) if state in wanted]
+            common = {state for _, state in hits}
+            cuts: dict[int, list[int]] = {}
+            for place, state in enumerate(left, low):
+                if state in common and _is_leftmost(data, place, first, low):
+                    cuts.setdefault(state, []).append(place)
+            for place, state in hits:
+                if not _is_leftmost(data, place, second):
+                    continue
+                for earlier in cuts.get(state, ()):
+                    if earlier + first >= place:
+                        break
+                    yield (earlier, first), (place, second)
 
 
 def find_end(data: bytes, prefix_crc: int) -> int | None:
@@ -245,28 +249,27 @@ def find_deletions(
     crc: int,
     *,
     max_pieces: int = 2,
-    window: tuple[int, int] | None = None,
-    limit: int = 20_000,
+    windows: Sequence[Window] | None = None,
     deadline: float | None = None,
-) -> list[Deletions]:
-    """List the ways to delete `surplus` bytes in few pieces so that the CRC is right.
+) -> Iterator[Deletions]:
+    """Find the ways to delete `surplus` bytes in few pieces so that the CRC is right.
 
     `prefix_crc` is the CRC of whatever comes before the data. Two pieces are only
-    tried when one is not enough, and the first one starts inside the `window`.
-    Different solutions give different results. The more data there is, the more
-    solutions fit by accident.
+    tried when one is not enough. The first piece starts inside one of the `windows`,
+    which are tried in the given order. The more data there is, the more solutions
+    fit by accident.
     """
     if not 0 <= surplus <= len(data):
-        return []
-    start, end = prefix_crc ^ _ONES, crc ^ _ONES
+        return
     if surplus == 0:
-        state = start
-        for value in data:
-            state = _up(state ^ value)
-        return [()] if state == end else []
-    if window is None:
-        window = (0, len(data))
-    found = _one_piece(data, surplus, start, end, window)
-    if found or max_pieces < 2 or len(data) > _MAX_FOR_TWO:
-        return found[:limit]
-    return _two_pieces(data, surplus, start, end, window, limit, deadline)
+        if zlib.crc32(data, prefix_crc) == crc:
+            yield ()
+        return
+    start, end = prefix_crc ^ _ONES, crc ^ _ONES
+    if windows is None:
+        windows = [(0, len(data))]
+    widest = min(low for low, _ in windows), max(high for _, high in windows)
+    found = _one_piece(data, surplus, start, end, widest)
+    yield from found
+    if not found and max_pieces > 1 and len(data) <= _MAX_FOR_TWO:
+        yield from _two_pieces(data, surplus, start, end, windows, deadline)

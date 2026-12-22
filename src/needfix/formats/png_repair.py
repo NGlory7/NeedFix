@@ -13,6 +13,7 @@ from itertools import islice
 from PIL import Image
 
 from needfix import messages
+from needfix.crc import Window
 from needfix.edits import Edit, EditKind, Evidence, apply_edits, rewrite
 from needfix.files import NeedFixError
 from needfix.formats.base import Outcome, Region, RepairResult
@@ -26,7 +27,7 @@ _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _LONG_HEAD = 256
 _SMALLEST_HEADER = 17  # the content and the CRC
 _MAX_HEADERS = 20
-_LIKELY = 32 * 1024
+_NEAR = 8 * 1024
 _MIN_STEP = 4096
 _MAX_STREAMS = 64
 _SPLIT_NAME = re.compile(
@@ -248,16 +249,24 @@ class _Part:
     expected: bytes | None
 
 
+def _windows(reach: int) -> list[Window]:
+    """Where the first junk may be when no more than `reach` bytes can be unpacked.
+
+    It is mostly just in front of that place, so the windows get wider step by step.
+    """
+    windows = []
+    high, size = reach, _NEAR
+    while high >= 0:
+        low = max(0, high - size + 1)
+        windows.append((low, high))
+        high, size = low - 1, size * 4
+    return windows
+
+
 def _picture_fixes(raw: bytes, reach: int | None, deadline: float) -> Iterator[ChunkFix]:
     """Every repair of a picture chunk. `reach` is the most that can be unpacked as it is."""
-    if reach is None:
-        yield from fix_chunk(raw, b"IDAT", deadline)
-    else:
-        # Mostly the junk is just in front of the place where unpacking fails.
-        if reach > 2 * _LIKELY:
-            half = _share(deadline, 2)
-            yield from fix_chunk(raw, b"IDAT", half, (reach - _LIKELY, reach))
-        yield from fix_chunk(raw, b"IDAT", deadline, (0, reach))
+    windows = None if reach is None else _windows(reach)
+    yield from fix_chunk(raw, b"IDAT", deadline, windows)
     # Perhaps only the CRC was overwritten. The checksum of the picture data decides.
     for frame in frames(raw, b"IDAT"):
         content = raw[frame.body : -4]
