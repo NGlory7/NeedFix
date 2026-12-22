@@ -338,3 +338,15 @@ def test_junk_of_one_byte_between_chunks_is_no_chunk(junk):
     original = png()
     for r in analyze(FileType.PNG, original).regions[2:4]:
         assert_exact(insert(original, (r.offset, junk)), original)
+
+
+def test_a_large_chunk_does_not_break_the_time_limit():
+    """The CRC calculations cannot be interrupted, so they must not start without a chance."""
+    rng = random.Random(4)
+    body = zlib.compress(rng.randbytes(2_000_000), 0)
+    size = (4000).to_bytes(4) + (600).to_bytes(4) + b"\x08\x00\x00\x00\x00"
+    start = SIG + chunk(b"IHDR", size)
+    right = start + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+    before = time.monotonic()
+    repair(insert(right, (900_000, JUNK), (1_500_000, JUNK * 11)), seconds=1)
+    assert time.monotonic() - before < 5

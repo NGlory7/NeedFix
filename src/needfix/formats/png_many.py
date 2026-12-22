@@ -165,7 +165,10 @@ class ManyPieces:
     def work(self, task: Task) -> Step[Task, Deletions]:
         data = remove(self.body, task.deletions)
         if task.only_finish:
-            return Step(self._results(self._last_two(task, data)), [])
+            results = self._results(self._last_two(task, data))
+            if not results and not self._may_be_one(task):
+                results = self._results(self._last_one(task, data, self._left(task)))
+            return Step(results, [])
         if task.window is None:
             return self._continue(task, data)
         tasks = []
@@ -193,7 +196,9 @@ class ManyPieces:
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
         """Prepare more guesses, and let the CRC find the last pieces if few bytes are left."""
         left = self._left(task)
-        results = self._results(self._last_one(task, data, left))
+        results = []
+        if self._may_be_one(task):
+            results = self._results(self._last_one(task, data, left))
         tasks = []
         if left <= TWO_PIECES and len(self.body) <= _SMALL:
             results += self._results(self._last_two(task, data))
@@ -228,6 +233,10 @@ class ManyPieces:
             return [None]
         size = -(-(high + 1 - low) // self.parts)
         return [(start, min(high, start + size - 1)) for start in range(low, high + 1, size)]
+
+    def _may_be_one(self, task: Task) -> bool:
+        """Whether to look for a single last piece at once, which takes long in large chunks."""
+        return self._left(task) < LENGTHS[-1].stop or len(self.body) <= _SMALL
 
     def _checked(self, task: Task) -> int:
         """Where the last deletion was, counted from what is left."""
@@ -264,11 +273,18 @@ class ManyPieces:
 
     def offset_of_row(self, deletions: Deletions, row: int) -> int:
         """Where in the chunk the row begins, or where nothing can be unpacked any more."""
+        return self._unpacked_until(deletions, row * self.header.passes[0][1])
+
+    def end_of_unpacking(self, deletions: Deletions) -> int:
+        """The place in the chunk where the data becomes impossible, or its end."""
+        return self._unpacked_until(deletions, self.header.total + 1)
+
+    def _unpacked_until(self, deletions: Deletions, size: int) -> int:
         data = remove(self.body, deletions)
         place, stream = 0, self._stream.copy()
-        while place < len(data) and stream.size < row * self.header.passes[0][1]:
-            if not stream.feed(data[place : place + _ROW_STEP]):
-                break
+        fits = True
+        while fits and place < len(data) and stream.size < size:
+            fits = stream.feed(data[place : place + _ROW_STEP])
             place += _ROW_STEP
         offset = min(place, len(data))
         for start, length in deletions:

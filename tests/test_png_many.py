@@ -162,3 +162,15 @@ def test_crc_corrects_a_twin_and_finds_the_last_pieces(left):
         if later.only_finish and not results:
             results = problem(body).work(later).results
     assert remove(body, results[0]) == GOOD
+
+
+def test_one_long_piece_in_a_large_chunk_waits_for_its_turn(monkeypatch):
+    """The CRC of a large chunk takes long, and one piece is rarely longer than 64 bytes."""
+    monkeypatch.setattr("needfix.formats.png_many._SMALL", 1000)
+    body = GOOD[:9000] + bytes(range(100, 200)) + GOOD[9000:]
+    step = problem(body).work(Task())
+    assert step.results == []
+    (later,) = [task for _, task in step.tasks if task.only_finish]
+    assert remove(body, problem(body).work(later).results[0]) == GOOD
+    short = GOOD[:9000] + bytes(range(100, 130)) + GOOD[9000:]
+    assert remove(short, problem(short).work(Task()).results[0]) == GOOD

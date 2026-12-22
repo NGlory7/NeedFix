@@ -36,6 +36,9 @@ _MAX_CHANCE = 1e-4
 _EXACT_SHARE, _RARE_SHARE = 0.8, 0.1
 """How much of the time the search for few pieces and for rare cases may take when there
 may be many pieces. Only large chunks need so much, and guessing is hopeless there."""
+_LEAST_SPEED = 250_000
+"""How many bytes per second the CRC calculations manage at least. They cannot be
+interrupted, so they do not start when there is too little time."""
 _MIN_STEP = 4096
 _FEWEST_FOR_MANY = 3
 _MAX_STREAMS = 64
@@ -365,6 +368,8 @@ class _Attempt:
             if surplus > TWO_PIECES:  # there are hardly just two
                 deadline = patience
         body = raw[8:-4]
+        if len(body) > _LEAST_SPEED * max(0.0, deadline - now):
+            return
         starts, reach = [0], None
         streams = [self._stream]  # item i has unpacked body[:starts[i]]
         if raw[4:8] == b"IDAT":
