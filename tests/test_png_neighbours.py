@@ -255,3 +255,27 @@ def test_long_junk_inside_the_picture_data_is_certain():
     data = insert(PICTURE, (STARTS[b"IDAT"] + 60, random.Random(6).randbytes(3000)))
     result = repair(data)
     assert result.data == PICTURE and result.outcome is Outcome.VERIFIED
+
+
+@pytest.mark.parametrize("seed", [23, 24, 44, 77, 95, 108, 131, 152])
+def test_hopeless_text_in_front_of_a_damaged_iend_is_not_lost(seed):
+    """Neither the text nor the end can be recognised. The text is not data behind the end."""
+    rng = random.Random(seed)
+    pieces = [
+        (STARTS[b"tEXt"] + rng.randrange(0, 45), rng.randbytes(rng.randint(1, 60)))
+        for _ in range(rng.choice([2, 3, 4]))
+    ] + [
+        (STARTS[b"IEND"] + rng.randrange(1, 12), rng.randbytes(rng.randint(1, 60)))
+        for _ in range(rng.choice([1, 2, 3]))
+    ]
+    result = repair(insert(PICTURE, *pieces), seconds=4)
+    assert result.data == PICTURE or result.outcome is Outcome.OPENS
+
+
+def test_overwritten_iend_is_told_apart_from_other_bytes():
+    hidden = random.Random(2).randbytes(200)
+    for damaged in (IEND[:6] + b"\1\2" + IEND[8:], b"\1" + IEND[1:], IEND[:-3] + b"\1\2\3"):
+        result = repair(PICTURE[:-12] + damaged + hidden)
+        assert result.data == PICTURE
+        (trailing,) = [edit for edit in result.edits if edit.reason == "trailing"]
+        assert trailing.length == len(hidden)

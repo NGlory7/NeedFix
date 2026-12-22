@@ -18,6 +18,7 @@ _LOSABLE_NAMES = [name for name in CHUNK_NAMES if name not in (b"IHDR", b"IDAT",
 _IHDR_LENGTH = 13
 _IHDR_START = b"\0\0\0\x0dIHDR"
 _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
+_ALIKE = 8  # so many of the 12 bytes of the last chunk must be right to recognise it
 _MAX_START = 256
 _MAX_FIELD_JUNK = 1024
 """The longest junk that is looked for inside the length and the name."""
@@ -270,10 +271,15 @@ def _fix_iend(raw: bytes) -> ChunkFix:
                 end = second + len(_IEND) - split
             break
         else:
-            end = min(len(_IEND), len(raw))
-            edits = [_replace(0, _IEND[:end], "iend")] if end else []
-            if end < len(_IEND):
-                edits.append(Edit.insert(end, _IEND[end:], "iend", Evidence.CERTAIN))
+            alike = sum(a == b for a, b in zip(raw, _IEND, strict=False))
+            if alike >= _ALIKE:  # it is in its place, but some bytes were changed
+                end = len(_IEND)
+                edits = [_replace(0, _IEND, "iend")]
+            else:  # these bytes are something else, and the last chunk is gone
+                end = len(raw)
+                edits = [Edit.insert(0, _IEND, "iend", Evidence.CERTAIN)]
+                if raw:
+                    edits.append(_delete(0, len(raw)))
     pieces = len(edits)
     if end < len(raw):
         edits.append(_delete(end, len(raw) - end, "trailing"))
