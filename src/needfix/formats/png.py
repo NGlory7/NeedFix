@@ -13,11 +13,11 @@ from needfix.identify import SIGNATURES, FileType, match_signature
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _OVERHEAD = 12  # length, name and CRC
 _IHDR_LENGTH = 13
-_NAMES = (
+CHUNK_NAMES = (
     b"IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP sBIT bKGD hIST pHYs sPLT "
     b"tIME tEXt zTXt iTXt eXIf cICP acTL fcTL fdAT iDOT caBX"
 ).split()
-_NAME_PATTERN = re.compile(b"|".join(_NAMES))
+_NAME_PATTERN = re.compile(b"|".join(CHUNK_NAMES))
 # How far behind its expected place a chunk with an unreadable length may start.
 _NEARBY = 64
 
@@ -54,14 +54,14 @@ class _Chunks:
     def name(self, start: int) -> bytes | None:
         """The name of the chunk; a damaged one is recovered with the help of the CRC."""
         raw = self.raw_name(start)
-        if raw in _NAMES or self.is_valid(start):
+        if raw in CHUNK_NAMES or self.is_valid(start):
             return raw
         end = self.stated_end(start)
-        return next((name for name in _NAMES if self.crc_fits(start, end, name)), None)
+        return next((name for name in CHUNK_NAMES if self.crc_fits(start, end, name)), None)
 
     def starts_at(self, position: int) -> bool:
         """Whether a chunk starts right here, even one with an unknown or damaged name."""
-        if self.raw_name(position) in _NAMES or self.is_valid(position):
+        if self.raw_name(position) in CHUNK_NAMES or self.is_valid(position):
             return True
         end = self.stated_end(position)
         if self.stated_length(position) == 0:  # an empty chunk is easily confused with zeros

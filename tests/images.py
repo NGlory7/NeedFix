@@ -25,7 +25,7 @@ def _pixels(width: int, height: int, seed: int) -> bytes:
     return bytes(b + n % 32 for b, n in zip(base, noise, strict=True))
 
 
-def _chunk(name: bytes, data: bytes) -> bytes:
+def chunk(name: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
 
@@ -45,7 +45,7 @@ def png(
         *((b"IDAT", packed[i : i + idat_size]) for i in range(0, len(packed), idat_size)),
         (b"IEND", b""),
     ]
-    return b"\x89PNG\r\n\x1a\n" + b"".join(_chunk(name, data) for name, data in chunks)
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(name, data) for name, data in chunks)
 
 
 def _with_pillow(file_format: str) -> Callable[..., bytes]:

@@ -1,0 +1,185 @@
+"""Repair a single PNG chunk that holds at most two pieces of junk.
+
+The CRC of the chunk decides. The content of the junk plays no role.
+"""
+
+import time
+import zlib
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+from needfix.crc import Deletions, find_deletions, remove
+from needfix.edits import Edit, Evidence
+from needfix.formats.png import CHUNK_NAMES
+
+_OVERHEAD = 12  # length, name and CRC
+_IHDR_LENGTH = 13
+_IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
+_MAX_FIELD_JUNK = 1024
+"""The longest junk that is looked for inside the length and the name."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkFix:
+    """A way to repair a chunk. The edits count from the start of the given bytes."""
+
+    name: bytes
+    content: bytes
+    edits: tuple[Edit, ...]
+    pieces: int
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """A way to read the length and the name in front of the content at `body`."""
+
+    name: bytes
+    length: int
+    body: int
+    edits: tuple[Edit, ...]
+    pieces: int
+
+
+def _delete(offset: int, length: int, reason: str = "junk") -> Edit:
+    return Edit.delete(offset, length, reason, Evidence.CERTAIN)
+
+
+def _replace(offset: int, data: bytes, reason: str) -> Edit:
+    return Edit.replace(offset, data, reason, Evidence.CERTAIN)
+
+
+def frames(raw: bytes, expected: bytes | None) -> Iterator[Frame]:
+    """Read the start of a chunk: as it is first, then without one piece of junk."""
+    names = CHUNK_NAMES if expected is None else (expected,)
+    room = len(raw) - _OVERHEAD
+    length = int.from_bytes(raw[:4])
+    if raw[4:8] in names:
+        if raw[4:8] == b"IHDR" and length != _IHDR_LENGTH:
+            right = _IHDR_LENGTH.to_bytes(4)
+            if room >= _IHDR_LENGTH:
+                edits = (_replace(0, right, "length"),)
+                yield Frame(b"IHDR", _IHDR_LENGTH, 8, edits, 0)
+        elif length <= room:
+            yield Frame(raw[4:8], length, 8, (), 0)
+    for junk in range(1, min(room, _MAX_FIELD_JUNK) + 1):
+        for offset in range(8):
+            if offset and raw[offset - 1] == raw[offset + junk - 1]:
+                continue  # the same as junk one place earlier
+            header = raw[:offset] + raw[offset + junk : junk + 8]
+            length = int.from_bytes(header[:4])
+            if header[4:] in names and length <= room - junk:
+                yield Frame(header[4:], length, junk + 8, (_delete(offset, junk),), 1)
+
+
+def _check_values(raw: bytes, surplus: int) -> Iterator[tuple[int, bytes, Edit]]:
+    """Read the CRC at the end without one piece of junk of at most `surplus` bytes."""
+    for junk in range(1, surplus + 1):
+        start = len(raw) - 4 - junk
+        for kept in range(1, 5):
+            if raw[start + kept - 1] != raw[start + kept + junk - 1]:
+                value = raw[start : start + kept] + raw[start + kept + junk :]
+                yield start, value, _delete(start + kept, junk)
+
+
+def _solutions(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[ChunkFix]:
+    known = list(frames(raw, expected))
+    crc = int.from_bytes(raw[-4:])
+
+    def fix(frame: Frame, content: bytes, *more: Edit) -> ChunkFix:
+        pieces = frame.pieces + len(more)
+        edits = tuple(sorted((*frame.edits, *more), key=lambda edit: edit.offset))
+        return ChunkFix(frame.name, content, edits, pieces)
+
+    def cut(frame: Frame, end: int, crc: int, pieces: int) -> Iterator[tuple[bytes, list[Edit]]]:
+        body = raw[frame.body : end]
+        found: list[Deletions] = find_deletions(
+            body,
+            len(body) - frame.length,
+            zlib.crc32(frame.name),
+            crc,
+            max_pieces=pieces,
+            deadline=deadline,
+        )
+        for deletions in found:
+            yield remove(body, deletions), [_delete(frame.body + o, n) for o, n in deletions]
+
+    # No junk at all: the chunk is healthy, or only its length or name was changed.
+    plain = raw[8:-4]
+    for name in CHUNK_NAMES if expected is None else (expected,):
+        if zlib.crc32(plain, zlib.crc32(name)) == crc:
+            right = len(plain).to_bytes(4)
+            edits = []
+            if raw[:4] != right:
+                edits.append(_replace(0, right, "length"))
+            if raw[4:8] != name:
+                edits.append(_replace(4, name, "name"))
+            if len(edits) < 2:
+                yield ChunkFix(name, plain, tuple(edits), 0)
+
+    # One piece in all, then two. Whatever the frame does not explain is in the rest.
+    for total in (1, 2):
+        for frame in known:
+            left = total - frame.pieces
+            surplus = len(raw) - 4 - frame.body - frame.length
+            if left < 0 or (surplus == 0) != (left == 0):
+                continue
+            for content, more in cut(frame, len(raw) - 4, crc, left):
+                yield fix(frame, content, *more)
+            for end, value, edit in _check_values(raw, surplus) if left else ():
+                if (end - frame.body == frame.length) != (left == 1):
+                    continue
+                if time.monotonic() > deadline:
+                    return
+                for content, more in cut(frame, end, int.from_bytes(value), left - 1):
+                    yield fix(frame, content, *more, edit)
+
+
+def _fix_iend(raw: bytes) -> ChunkFix:
+    """The last chunk is always the same, so everything else in its place is wrong."""
+    same = next((i for i, (a, b) in enumerate(zip(raw, _IEND, strict=False)) if a != b), 12)
+    same = min(same, len(raw))
+    edits: list[Edit] = []
+    end = same
+    if same < len(_IEND):
+        reach = same + _MAX_FIELD_JUNK
+        for split in range(len(_IEND), same, -1):
+            first = raw.find(_IEND[same:split], same + 1, reach)
+            end = first + split - same
+            if first < 0:
+                continue
+            edits = [_delete(same, first - same)]
+            if split < len(_IEND):
+                second = raw.find(_IEND[split:], end + 1, end + _MAX_FIELD_JUNK)
+                if second < 0:
+                    continue
+                edits.append(_delete(end, second - end))
+                end = second + len(_IEND) - split
+            break
+        else:
+            end = min(len(_IEND), len(raw))
+            edits = [_replace(0, _IEND[:end], "iend")] if end else []
+            if end < len(_IEND):
+                edits.append(Edit.insert(end, _IEND[end:], "iend", Evidence.CERTAIN))
+    pieces = len(edits)
+    if end < len(raw):
+        edits.append(_delete(end, len(raw) - end, "trailing"))
+    return ChunkFix(b"IEND", b"", tuple(edits), pieces)
+
+
+def fix_chunk(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[ChunkFix]:
+    """Find every repair that makes the CRC fit, those with the least junk first.
+
+    `raw` is the chunk with any junk around it and `expected` its name, if known. The
+    repairs are calculated one by one, because the later ones take much longer.
+    """
+    if expected == b"IEND":
+        yield _fix_iend(raw)
+        return
+    if len(raw) < _OVERHEAD:
+        return
+    seen = set()
+    for solution in _solutions(raw, expected, deadline):
+        key = hash((solution.name, solution.content))
+        if key not in seen:
+            seen.add(key)
+            yield solution
