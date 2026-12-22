@@ -54,6 +54,31 @@ It says that the signature is complete once 3 junk bytes are skipped, and lists
 the structures found in the rest of the file. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
 
+`needfix scan FILE` shows which chunks of a PNG file are damaged and, where the
+file reveals it, how many bytes too many they hold:
+
+```
+> needfix scan bozuk
+Tür      : PNG (imza 7/8, 1 bayt değişmiş veya eksik)
+Parçalar : 1/3 sağlam
+
+  0x00000000  imza        bozuk, fazlalık bilinmiyor
+  0x00000008  IHDR        bozuk, fazlalık bilinmiyor
+  0x00000021  IDAT #1     bozuk, 74 fazla bayt
+
+Önce bakılacak yerler (kanıt değil, ipucu):
+  0x00006B83  17 bayt, 9B tekrarı
+```
+
+Repeated bytes in damaged chunks are listed as hints, never as proof. Add
+`--report R.json` for JSON output and `--type png` to skip recognition. The exit
+code is 0 when everything is healthy, 1 when it is not or cannot be checked, and
+3 when the type is not recognised. JPEG, GIF and BMP are recognised, but their
+structure is not checked yet.
+
+Known limit: when junk splits the name of a chunk, that chunk is counted as part
+of the one before it, so the reported surplus is too large.
+
 `needfix corrupt FILE --seed N` damages a healthy file on purpose. It writes
 `<name>.corrupt` without an image extension, plus a `.truth.json` file that
 records every change. The same seed always gives the same damage; `--header` also

@@ -52,6 +52,30 @@ Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kala
 bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
 
+`needfix scan DOSYA`, bir PNG dosyasında hangi parçaların bozuk olduğunu ve
+dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
+
+```
+> needfix scan bozuk
+Tür      : PNG (imza 7/8, 1 bayt değişmiş veya eksik)
+Parçalar : 1/3 sağlam
+
+  0x00000000  imza        bozuk, fazlalık bilinmiyor
+  0x00000008  IHDR        bozuk, fazlalık bilinmiyor
+  0x00000021  IDAT #1     bozuk, 74 fazla bayt
+
+Önce bakılacak yerler (kanıt değil, ipucu):
+  0x00006B83  17 bayt, 9B tekrarı
+```
+
+Bozuk parçalardaki tekrar eden baytlar ipucu olarak listelenir, kanıt sayılmaz.
+`--report R.json` sonucu JSON olarak da yazar, `--type png` tür tanımayı atlar.
+Çıkış kodu her şey sağlamsa 0, bozuksa veya denetlenemiyorsa 1, tür tanınmazsa 3
+olur. JPEG, GIF ve BMP tanınır, ama yapıları henüz denetlenmez.
+
+Bilinen sınır: Çöp bir parçanın adını ortadan bölerse o parça bir öncekinin
+devamı sayılır ve bildirilen fazlalık olduğundan büyük çıkar.
+
 `needfix corrupt DOSYA --seed N`, sağlam bir dosyayı bilerek bozar. Görsel
 uzantısı olmayan `<ad>.corrupt` dosyasını ve yapılan her değişikliği kaydeden
 `.truth.json` dosyasını yazar. Aynı sayı her zaman aynı hasarı üretir; `--header`
