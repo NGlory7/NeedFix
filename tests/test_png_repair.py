@@ -312,3 +312,12 @@ def test_hostile_files_respect_the_time_limit(kind):
     start = time.monotonic()
     repair(data, seconds=3)
     assert time.monotonic() - start < 9
+
+
+@pytest.mark.parametrize("missing", [1, 2, 5])
+def test_iend_that_lost_some_bytes(missing):
+    original = png(width=40, height=30)
+    for start in range(len(original) - 12, len(original) - missing + 1):
+        result = repair(original[:start] + original[start + missing :], seconds=5)
+        assert result.data == original
+        assert result.outcome is Outcome.VERIFIED

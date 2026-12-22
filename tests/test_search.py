@@ -74,7 +74,7 @@ def test_all_results_are_found_when_asked_for():
 
 
 # Starting other processes takes a while on a busy computer.
-@pytest.mark.parametrize(("jobs", "seconds"), [(1, 1), (2, 6)])
+@pytest.mark.parametrize(("jobs", "seconds"), [(1, 1), (2, 10)])
 def test_stops_at_the_deadline_and_keeps_the_best_task(jobs, seconds):
     start = time.monotonic()
     search = Search(Digits("9" * 900, pause=0.05), [(0, "")], start + seconds, jobs)

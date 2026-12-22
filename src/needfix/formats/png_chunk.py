@@ -273,9 +273,11 @@ def _fix_iend(raw: bytes) -> ChunkFix:
             break
         else:
             alike = sum(a == b for a, b in zip(raw, _IEND, strict=False))
-            if alike >= _ALIKE:  # it is in its place, but some bytes were changed
-                end = len(_IEND)
+            if alike >= _ALIKE:  # it is in its place, but some bytes were changed or lost
+                end = min(len(_IEND), len(raw))
                 edits = [_replace(0, _IEND, "iend")]
+                if end < len(_IEND):
+                    edits = list(rewrite(raw, _IEND, "iend", Evidence.CERTAIN))
             else:  # these bytes are something else, and the last chunk is gone
                 end = len(raw)
                 edits = [Edit.insert(0, _IEND, "iend", Evidence.CERTAIN)]
