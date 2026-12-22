@@ -130,3 +130,12 @@ def test_first_frame_is_the_undamaged_one():
 def test_damaged_length_and_junk_behind_the_chunk(front):
     raw = front + CHUNK[4:] + b"\0\0\0\x91\x92"
     assert apply_edits(raw, fixes(raw)[0].edits) == CHUNK
+
+
+def test_rare_places_are_only_searched_while_there_is_patience():
+    now = time.monotonic()
+    content = insert(CHUNK, (60, JUNK), (300, b"\x07\x08\x09"))
+    crc = insert(CHUNK, (60, JUNK), (418, b"\x07\x08\x09"))
+    for raw, impatient in ((content, 1), (crc, 0)):
+        assert len(list(fix_chunk(raw, b"tEXt", now + 20, patience=now + 20))) == 1
+        assert len(list(fix_chunk(raw, b"tEXt", now + 20, patience=now))) == impatient

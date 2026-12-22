@@ -175,7 +175,11 @@ def _between_name_and_crc(raw: bytes, expected: bytes | None) -> Iterator[ChunkF
 
 
 def _solutions(
-    raw: bytes, expected: bytes | None, deadline: float, windows: Sequence[Window] | None
+    raw: bytes,
+    expected: bytes | None,
+    deadline: float,
+    patience: float,
+    windows: Sequence[Window] | None,
 ) -> Iterator[ChunkFix]:
     known = list(frames(raw, expected))
     crc = int.from_bytes(raw[-4:])
@@ -228,7 +232,7 @@ def _solutions(
                 continue
             for content, more in cut(frame, len(raw) - 4, crc, left):
                 yield fix(frame, content, *more)
-        if total == 2:
+        if total == 2 and time.monotonic() < patience:
             yield from _between_name_and_crc(raw, expected)
         for frame in known:
             left = total - frame.pieces
@@ -238,7 +242,7 @@ def _solutions(
             for end, value, edit in _check_values(raw, surplus):
                 if (end - frame.body == frame.length) != (left == 1):
                     continue
-                if time.monotonic() > deadline:
+                if total == 2 and time.monotonic() > patience:
                     return
                 for content, more in cut(frame, end, int.from_bytes(value), left - 1):
                     yield fix(frame, content, *more, edit)
@@ -281,12 +285,15 @@ def fix_chunk(
     expected: bytes | None,
     deadline: float,
     windows: Sequence[Window] | None = None,
+    patience: float | None = None,
 ) -> Iterator[ChunkFix]:
     """Find every repair that makes the CRC fit, those with the least junk first.
 
     `raw` is the chunk with any junk around it and `expected` its name, if known. The
     repairs are calculated one by one, because the later ones take much longer. The
     `windows` tell where in the content the first piece of junk starts, if that is known.
+    Two pieces of which one is in the CRC or behind the chunk are rare but take long to
+    find, so they are only searched until `patience`, if it ends before the deadline.
     """
     if expected == b"IEND":
         yield _fix_iend(raw)
@@ -294,7 +301,9 @@ def fix_chunk(
     if len(raw) < _OVERHEAD:
         return
     seen = set()
-    for solution in _solutions(raw, expected, deadline, windows):
+    for solution in _solutions(
+        raw, expected, deadline, deadline if patience is None else patience, windows
+    ):
         key = hash((solution.name, solution.content))
         if key not in seen:
             seen.add(key)

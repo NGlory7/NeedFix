@@ -32,8 +32,9 @@ _LONGEST_SPLIT = 64
 _SHORTEST_SEARCH = 3.0
 _MAX_CHANCE = 1e-4
 """With more accidental solutions to expect than this, a right CRC is no proof."""
-_EXACT_SHARE = 10
-"""The search for few pieces gets this part of the time when there may be many."""
+_EXACT_SHARE, _RARE_SHARE = 0.8, 0.1
+"""How much of the time the search for few pieces and for rare cases may take when there
+may be many pieces. Only large chunks need so much, and guessing is hopeless there."""
 _MIN_STEP = 4096
 _FEWEST_FOR_MANY = 3
 _MAX_STREAMS = 64
@@ -252,10 +253,12 @@ class _Part:
     expected: bytes | None
 
 
-def _picture_fixes(raw: bytes, reach: int | None, deadline: float) -> Iterator[ChunkFix]:
+def _picture_fixes(
+    raw: bytes, reach: int | None, deadline: float, patience: float
+) -> Iterator[ChunkFix]:
     """Every repair of a picture chunk. `reach` is the most that can be unpacked as it is."""
     windows = None if reach is None else near_to_far(reach)
-    yield from fix_chunk(raw, b"IDAT", deadline, windows)
+    yield from fix_chunk(raw, b"IDAT", deadline, windows, patience)
     # Perhaps only the CRC was overwritten. The checksum of the picture data decides.
     for frame in frames(raw, b"IDAT"):
         content = raw[frame.body : -4]
@@ -330,7 +333,7 @@ class _Attempt:
 
     def _search(self) -> Iterator[tuple[ChunkFix, StreamCheck]]:
         many = self._many_pieces()
-        yield from self._few_pieces(_EXACT_SHARE if many else 1)
+        yield from self._few_pieces(bool(many))
         if many is None:
             return
         frame, problem = many
@@ -365,10 +368,13 @@ class _Attempt:
             header, layout, self._front, body, surplus, b"IDAT", crc, self._settings.deadline
         )
 
-    def _few_pieces(self, share: int) -> Iterator[tuple[ChunkFix, StreamCheck]]:
-        raw, end = self._raw, self._settings.deadline
-        # A small part of the time is not enough when it is shared by many chunks.
-        deadline = max(_share(end, share), min(end, time.monotonic() + _SHORTEST_SEARCH))
+    def _few_pieces(self, may_be_many: bool) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+        raw, now, end = self._raw, time.monotonic(), self._settings.deadline
+        deadline = patience = end
+        if may_be_many:  # leave time for the search by the picture
+            deadline = now + _EXACT_SHARE * (end - now)
+            patience = max(now + _RARE_SHARE * (end - now), min(end, now + _SHORTEST_SEARCH))
+            deadline = max(deadline, patience)
         body = raw[8:-4]
         starts, reach = [0], None
         streams = [self._stream]  # item i has unpacked body[:starts[i]]
@@ -376,7 +382,7 @@ class _Attempt:
             step = max(_MIN_STEP, len(body) // _MAX_STREAMS)
             streams, reach = self._stream.along(body, step)
             starts = [index * step for index in range(len(streams))]
-        for fix in _picture_fixes(raw, reach, deadline):
+        for fix in _picture_fixes(raw, reach, deadline, patience):
             # Continue from the last stream in front of the first change.
             index = bisect_right(starts, fix.untouched) - 1
             after = streams[index].copy()
