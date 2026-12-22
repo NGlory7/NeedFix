@@ -17,11 +17,12 @@ def analyze(file_type: FileType, data: bytes) -> Structure | None:
     return None
 
 
-def repair(file_type: FileType, data: bytes, deadline: float) -> RepairResult | None:
+def repair(file_type: FileType, data: bytes, deadline: float, jobs: int = 1) -> RepairResult | None:
     """Repair a file until the deadline, or return None when the type is not supported yet.
 
-    The deadline is a value of `time.monotonic()`.
+    The deadline is a value of `time.monotonic()`, and `jobs` the number of processes for
+    difficult searches.
     """
     if file_type is FileType.PNG:
-        return png_repair.repair(data, deadline)
+        return png_repair.repair(data, deadline, jobs)
     return None

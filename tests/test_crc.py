@@ -1,10 +1,11 @@
 import random
 import time
 import zlib
+from itertools import pairwise
 
 import pytest
 
-from needfix.crc import find_deletions, find_end, remove
+from needfix.crc import LastDeletion, combine, find_deletions, find_end, remove, shift
 
 PREFIX = zlib.crc32(b"IDAT")
 
@@ -100,3 +101,42 @@ def test_window_limits_where_the_first_piece_starts():
         assert all(900 <= deletions[0][0] <= 1000 for deletions in found)
         assert solve(data, surplus, PREFIX, crc, windows=[(0, 990)]) == []
         assert solve(data, surplus, PREFIX, crc, windows=[(1010, 1100)]) == []
+
+
+@pytest.mark.parametrize("surplus", [0, 7])
+def test_last_deletion_behind_one_of_many_beginnings(surplus):
+    rng = random.Random(4)
+    good = rng.randbytes(2000)
+    data = good[:1200] + rng.randbytes(surplus) + good[1200:]
+    beginnings = {zlib.crc32(bytes([i])) for i in range(200)}
+    right = zlib.crc32(bytes([77]))
+    last = LastDeletion(data, surplus, zlib.crc32(good, right))
+    found = list(last.find(beginnings))
+    results = {(prefix, remove(data, deletions)) for prefix, deletions in found}
+    assert (right, good) in results
+    assert all(zlib.crc32(rest, prefix) == zlib.crc32(good, right) for prefix, rest in results)
+    assert list(last.find(beginnings - {right})) == []
+    assert surplus == 0 or list(last.find(beginnings, 0, 1000)) == []
+    assert list(LastDeletion(b"ab", 3, 0).find(beginnings)) == []
+
+
+@pytest.mark.parametrize("count", [0, 1, 5, 1000, 123_456])
+def test_shift_moves_a_difference_over_other_bytes(count):
+    same = random.Random(count).randbytes(count)
+    one, other = zlib.crc32(b"one"), zlib.crc32(b"other")
+    behind = zlib.crc32(same, one) ^ zlib.crc32(same, other)
+    assert shift(one ^ other, count) == behind
+    assert shift(behind, -count) == one ^ other
+
+
+def test_combined_deletions_give_the_same_bytes():
+    data = bytes(range(100))
+    for seed in range(300):
+        rng = random.Random(seed)
+        deletions, rest = (), data
+        for _ in range(4):
+            offset = rng.randrange(len(rest))
+            new = (offset, rng.randint(1, min(9, len(rest) - offset)))
+            deletions, rest = combine(deletions, (new,)), remove(rest, (new,))
+            assert remove(data, deletions) == rest
+            assert all(a + n < b for (a, n), (b, _) in pairwise(deletions))

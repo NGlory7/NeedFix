@@ -99,6 +99,11 @@ def _scan(args: argparse.Namespace) -> int:
     return EXIT_OK if report.is_healthy else EXIT_DAMAGED
 
 
+def _check_jobs(jobs: int) -> None:
+    if jobs < 1:
+        raise NeedFixError(messages.NOT_POSITIVE)
+
+
 def _check_budget(seconds: float) -> None:
     if not 0 < seconds < math.inf:
         raise NeedFixError(messages.BAD_BUDGET)
@@ -107,6 +112,7 @@ def _check_budget(seconds: float) -> None:
 def _repair(args: argparse.Namespace) -> int:
     source: Path = args.file
     _check_budget(args.budget)
+    _check_jobs(args.jobs)
     data = read_input(source)
     output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
     # Check the outputs first, so that nobody waits a minute for a refusal.
@@ -123,7 +129,7 @@ def _repair(args: argparse.Namespace) -> int:
     if file_type is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
-    result = repair(file_type, data, time.monotonic() + args.budget)
+    result = repair(file_type, data, time.monotonic() + args.budget, args.jobs)
     if result is None:
         raise NeedFixError(messages.cannot_repair(file_type))
 
@@ -169,6 +175,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--budget", type=float, default=60, metavar="SANİYE", help=messages.BUDGET_HELP
     )
     command.add_argument("--force", action="store_true", help=messages.FORCE_HELP)
+    command.add_argument(
+        "--jobs", type=int, default=DEFAULT_JOBS, metavar="N", help=messages.JOBS_HELP
+    )
     command.set_defaults(run=_repair)
 
     command = commands.add_parser("corrupt", help=messages.CORRUPT_HELP)

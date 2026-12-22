@@ -1,4 +1,7 @@
 import json
+import random
+import subprocess
+import sys
 
 import pytest
 from images import jpeg, png
@@ -147,3 +150,30 @@ def test_type_can_be_forced(source, tmp_path):
 def test_budget_must_be_a_positive_number(source, tmp_path, budget, capsys):
     assert main(["repair", str(source), f"--budget={budget}"]) == 2
     assert "süre" in capsys.readouterr().err.lower() and files(tmp_path) == ["bozuk"]
+
+
+def test_jobs_must_be_positive(source, tmp_path, capsys):
+    assert main(["repair", str(source), "--jobs", "0"]) == 2
+    assert capsys.readouterr().err and files(tmp_path) == ["bozuk"]
+
+
+def test_interrupt_ends_the_other_processes(tmp_path):
+    """Ctrl+C during a long search: exit code 130, no traceback, no process left behind."""
+    body = random.Random(1).randbytes(30)
+    data = png(idat_size=10**9)
+    for place in range(30000, 1000, -2500):
+        data = data[:place] + body[: place % 17 + 4] + data[place:]
+    (tmp_path / "a").write_bytes(data)
+    script = (
+        "import _thread, multiprocessing, sys, threading\n"
+        "from needfix.cli import main\n"
+        "if __name__ == '__main__':\n"
+        "    threading.Timer(6, _thread.interrupt_main).start()\n"
+        "    code = main(['repair', sys.argv[1], '--jobs', '2'])\n"
+        "    sys.exit(code + len(multiprocessing.active_children()))\n"
+    )
+    (tmp_path / "run.py").write_text(script, "utf-8")
+    command = [sys.executable, str(tmp_path / "run.py"), str(tmp_path / "a")]
+    done = subprocess.run(command, capture_output=True, timeout=50, check=False)
+    assert done.returncode == 130 and b"Traceback" not in done.stderr
+    assert not (tmp_path / "a.fixed.png").exists()

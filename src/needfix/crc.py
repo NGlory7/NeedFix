@@ -9,7 +9,7 @@ import sys
 import time
 import zlib
 from array import array
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
 from functools import cache
 from itertools import accumulate
 from operator import add, xor
@@ -64,6 +64,38 @@ def remove(data: bytes, deletions: Deletions) -> bytes:
     return b"".join(parts)
 
 
+def combine(deletions: Deletions, more: Deletions) -> Deletions:
+    """Join deletions with further ones that count from what the first ones leave."""
+    kept: list[tuple[int, int | None]] = []
+    position = 0
+    for offset, length in deletions:
+        kept.append((position, offset))
+        position = offset + length
+    kept.append((position, None))
+    result: list[tuple[int, int]] = list(deletions)
+    for offset, length in more:
+        left = length
+        for start, end in kept:
+            size = None if end is None else end - start
+            if size is not None and offset >= size:
+                offset -= size
+                continue
+            part = left if size is None else min(left, size - offset)
+            if part:
+                result.append((start + offset, part))
+            left -= part
+            offset = 0
+            if not left:
+                break
+    joined: list[tuple[int, int]] = []
+    for offset, length in sorted(result):
+        if joined and sum(joined[-1]) >= offset:
+            joined[-1] = joined[-1][0], joined[-1][1] + length
+        else:
+            joined.append((offset, length))
+    return tuple(joined)
+
+
 def _is_leftmost(data: bytes, offset: int, length: int, low: int = 0) -> bool:
     """Whether the cut one place earlier, if allowed, would give a different result."""
     return offset <= low or data[offset - 1] != data[offset + length - 1]
@@ -101,6 +133,29 @@ def _byte_tables(step: Callable[[int], int], count: int) -> list[list[int]]:
             table += [state ^ moved[8 * byte + bit] for state in table]
         tables.append(table)
     return tables
+
+
+@cache
+def _power(exponent: int, backwards: bool) -> list[list[int]]:
+    """The tables for 2 ** exponent steps up, or down."""
+    if exponent == 0:
+        return _byte_tables(_down if backwards else _up, 1)
+    half = _power(exponent - 1, backwards)
+    return [list(_apply(half, table)) for table in half]
+
+
+def shift(difference: int, count: int) -> int:
+    """How a difference between two CRCs looks after `count` more equal bytes.
+
+    A negative count goes back to the difference before that many bytes.
+    """
+    exponent, left = 0, abs(count)
+    while left:
+        if left & 1:
+            (difference,) = _apply(_power(exponent, count < 0), [difference])
+        exponent += 1
+        left >>= 1
+    return difference
 
 
 def _apply(tables: list[list[int]], states: Iterable[int]) -> array[int]:
@@ -186,10 +241,7 @@ def _two_pieces(
     """Split the CRC into one part for each cut and look for parts that match."""
     plain = _contributions(data)
     both = _apply(_byte_tables(_up, surplus), plain)
-    goal = end
-    for _ in range(len(data) - surplus):
-        goal = _down(goal)
-    goal ^= start ^ both[-1]
+    goal = shift(end, surplus - len(data)) ^ start ^ both[-1]
     after = _to_planes(both)
 
     for low, high in windows:
@@ -240,6 +292,47 @@ def find_end(data: bytes, prefix_crc: int) -> int | None:
             return end
         state = _up(state ^ data[end])
     return None
+
+
+class LastDeletion:
+    """Delete one piece when the CRC of what comes before the data is one of many."""
+
+    def __init__(self, data: bytes, surplus: int, crc: int) -> None:
+        self._data = data
+        self._surplus = surplus
+        self._needed = array("I")
+        """Item i is the CRC that must come before the data if the junk is there."""
+        if not 0 <= surplus <= len(data):
+            return
+        state = crc ^ _ONES
+        if surplus == 0:
+            for value in reversed(data):
+                state = _down(state) ^ value
+            self._needed.append(state ^ _ONES)
+            return
+        plain = _contributions(data)
+        both = _apply(_byte_tables(_up, surplus), plain)
+        state = shift(state, surplus - len(data)) ^ both[-1] ^ _ONES
+        one, other = _to_planes(plain), _to_planes(both)
+        ends = (bytes([state >> 8 * i & 255]) * len(plain) for i in range(4))
+        a, b, c, d = (
+            _combine(_combine(x, y[surplus:]), z) for x, y, z in zip(one, other, ends, strict=True)
+        )
+        self._needed = _from_planes((a, b, c, d))
+
+    def find(
+        self, prefix_crcs: Set[int], low: int = 0, high: int | None = None
+    ) -> Iterator[tuple[int, Deletions]]:
+        """Each fitting CRC with its deletion, which starts between low and high."""
+        needed = self._needed[low : None if high is None else high + 1]
+        if prefix_crcs.isdisjoint(needed):
+            return
+        for offset, prefix in enumerate(needed, low):
+            if prefix in prefix_crcs:
+                if not self._surplus:
+                    yield prefix, ()
+                elif _is_leftmost(self._data, offset, self._surplus, low):
+                    yield prefix, ((offset, self._surplus),)
 
 
 def find_deletions(

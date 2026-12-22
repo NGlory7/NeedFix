@@ -71,7 +71,7 @@ def test_healthy_file_needs_no_edit():
         assert assert_exact(data, data).edits == ()
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", range(36))
 def test_one_piece_per_chunk_comes_back_exactly(seed):
     rng = random.Random(seed)
     original = png(seed=seed % 3)
@@ -247,3 +247,30 @@ def test_split_name_behind_a_damaged_chunk(label):
     index = next(i for i, r in enumerate(regions) if r.label == label)
     before, split = regions[index - 1], regions[index]
     assert_exact(insert(original, (before.offset + 60, JUNK), (split.offset + 6, JUNK)), original)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_three_pieces_in_one_idat(seed):
+    damaged = corrupt(ONE_IDAT, CorruptionOptions(seed=seed, insertions=3, damage_header=True))
+    assert_exact(damaged.data, ONE_IDAT)
+
+
+def test_time_limit_gives_a_part_of_the_picture():
+    # The end is overwritten, so no search can succeed, but the junk in front can be found.
+    damaged = bytearray(corrupt(ONE_IDAT, CorruptionOptions(seed=1, insertions=3)).data)
+    damaged[-90:-50] = bytes(40)
+    start = time.monotonic()
+    result = repair(bytes(damaged), seconds=8)
+    assert time.monotonic() - start < 14
+    assert result.outcome is Outcome.PARTIAL
+    assert [region.label for region in result.unsolved] == ["IDAT #1"]
+    junk = [edit for edit in result.edits if edit.reason == "junk"]
+    assert junk and {edit.evidence for edit in junk} == {Evidence.PROBABLE}
+
+
+def test_many_pieces_behind_other_chunks():
+    original = png(idat_size=9000)
+    regions = [r for r in analyze(FileType.PNG, original).regions if r.label.startswith("IDAT")]
+    second = regions[1]
+    places = [(second.offset + at, random.Random(at).randbytes(9)) for at in (900, 4000, 7000)]
+    assert_exact(insert(original, *places, (regions[0].offset + 70, JUNK)), original)

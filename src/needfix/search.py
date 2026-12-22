@@ -47,7 +47,10 @@ def _work(task: object) -> Step[Any, Any]:
 
 @dataclass(slots=True)
 class Search[T, R]:
-    """Iterate over it to get the results as they are found."""
+    """Iterate over it to get the results as they are found.
+
+    Equal tasks are worked on only once, so tasks must be hashable.
+    """
 
     problem: Problem[T, R]
     first: Iterable[tuple[float, T]]
@@ -61,8 +64,13 @@ class Search[T, R]:
         queue: list[tuple[float, int, T]] = []
         numbers = itertools.count()
 
+        known: set[T] = set()
+
         def add(tasks: Iterable[tuple[float, T]]) -> None:
             for cost, task in tasks:
+                if task in known:
+                    continue
+                known.add(task)
                 heapq.heappush(queue, (cost, next(numbers), task))
                 if cost <= self._best_cost:
                     self._best_cost, self.best = cost, task

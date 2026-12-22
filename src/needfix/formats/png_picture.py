@@ -22,6 +22,8 @@ _CALM_MEAN, _NOISE_MEAN = 6, 50
 _PRIOR_WEIGHT = 20
 _MAX_LEARNED = 1500
 _MAX_SCORE = 4.0
+_FLAT, _ROUGH = (3, 0.5), (64, -1.0)
+"""Up to or from which roughness the points have a limit, and the limit."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +109,17 @@ class CalmModel:
     def learn(cls, calm: bytes = b"", noise: bytes = b"") -> Self:
         calm_chance = _distribution(calm[-_MAX_LEARNED:], _CALM_MEAN)
         noise_chance = _distribution(noise[:_MAX_LEARNED], _NOISE_MEAN)
-        points = (math.log(c / n) for c, n in zip(calm_chance, noise_chance, strict=True))
+        points = [math.log(c / n) for c, n in zip(calm_chance, noise_chance, strict=True)]
+        # Few examples can be misleading: flat rows never speak for noise, and a big
+        # difference never speaks for a calm picture.
+        points = [
+            max(point, _FLAT[1])
+            if value <= _FLAT[0]
+            else min(point, _ROUGH[1])
+            if value >= _ROUGH[0]
+            else point
+            for value, point in enumerate(points)
+        ]
         return cls(tuple(max(-_MAX_SCORE, min(_MAX_SCORE, point)) for point in points))
 
     def running(self, values: bytes, start: float = 0.0) -> list[float]:

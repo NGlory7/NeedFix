@@ -1,11 +1,13 @@
 """Guess where junk is by looking at the picture that is unpacked so far."""
 
+import math
 import time
 import zlib
 from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from heapq import nlargest
+from itertools import accumulate
 
 from needfix.formats.png_picture import SEGMENT, CalmModel, Layout, judge, roughness, unfilter
 
@@ -16,6 +18,7 @@ _MAX_FILTER = 4
 _STEP = 64
 """Compressed data is unpacked in steps of this many bytes."""
 _KEEP_CALM = 4000
+_ENOUGH_CALM = 400
 _MAX_EVIDENCE = 8.0
 
 _LOOK_AHEAD = 8 * 1024 * 1024
@@ -97,10 +100,16 @@ class Alarms:
 
     windows: tuple[tuple[int, int], ...]
     """Stretches of the data that may hold the junk, the most likely ones first."""
+    reach: int
+    """How much of the data can be unpacked at most."""
 
 
-def find_alarms(picture: Picture, data: bytes) -> Alarms:
-    """Look for noise in everything that can be unpacked."""
+def find_alarms(picture: Picture, data: bytes, checked: int = 0) -> Alarms:
+    """Look for noise in everything that can be unpacked.
+
+    Sharp edges raise alarms too. The ones in front of `checked` are probably edges,
+    because junk behind them was found already, so they come last.
+    """
     layout = picture.layout
     decoder = picture.decoder()
     rows = bytearray(picture.tail)
@@ -146,11 +155,19 @@ def find_alarms(picture: Picture, data: bytes) -> Alarms:
             start = high + 1
     # The junk is mostly at the likeliest place or at one of the first ones.
     likely = sorted(windows, key=lambda window: -window[0])[:2]
-    order = [*likely[:1], *windows[:3], *likely[1:], *windows[3:]]
-    return Alarms(tuple(dict.fromkeys(window for _, window in order)))
+    new = [window for window in windows if window[1][1] >= checked]
+    order = [*likely[:1], *new[:3], *likely[1:], *new[3:], *windows]
+    return Alarms(
+        tuple(dict.fromkeys(window for _, window in order)), min(len(data), reach + _STEP)
+    )
 
 
 # --- which deletion calms the picture ----------------------------------------
+
+
+def _log_of_sum(a: float, b: float) -> float:
+    """The logarithm of the sum of two numbers that are given as logarithms."""
+    return max(a, b) + math.log1p(math.exp(-abs(a - b)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,23 +180,26 @@ class _Rows:
     def score(
         self, model: CalmModel, start: tuple[float, float], steps: Sequence[float] | None = None
     ) -> list[tuple[float, float]]:
-        """The sum of the points and its highest value, at the start and after each step.
+        """The sum of the points and the evidence, at the start and after each step.
+
+        The evidence tells how likely it is that the picture is calm up to some place and
+        noise behind it. All places so far are considered, not only the best one.
 
         A few compressed bytes can unpack to thousands of equal bytes. They are not
         better evidence than other compressed bytes, so a step counts at most as much
         as a few segments. `steps` tells how large the steps were, if not all equal.
         """
         sums = model.running(self.values)
-        total, best = start
+        total, evidence = start
         result = [start]
         before = 0
         for index, end in enumerate(self.ends):
             if end > before:
                 limit = _MAX_EVIDENCE * (steps[index] if steps else 1.0)
                 total += (sums[end] - sums[before]) * min(1.0, limit / (end - before))
-                best = max(best, total)
+                evidence = _log_of_sum(evidence, total)
                 before = end
-            result.append((total, best))
+            result.append((total, evidence))
         return result
 
 
@@ -210,10 +230,15 @@ class _Window:
         self._front = _Rows()
         self._steps: list[float] = []
 
-    @property
     def calm(self) -> bytes:
-        """The roughness of the picture in front of the window."""
-        return self._base.calm
+        """The roughness of the picture in front of the junk, as far as it is known."""
+        if len(self._base.calm) >= _ENOUGH_CALM:
+            return self._base.calm
+        # Close to the start of the picture, the first half of the window helps.
+        half = (self._high - self._low) / 2 / _STEP
+        rows = sum(place <= half for place in accumulate(self._steps))
+        end = self._front.ends[rows - 1] if rows else 0
+        return self._base.calm + self._front.values[:end]
 
     def collect(self, lengths: range, deadline: float) -> list[_Try]:
         """Try every deletion and look a little ahead."""
@@ -298,7 +323,7 @@ def guesses(
     """The deletions inside the window that make the picture calmest, best first."""
     stretch = _Window(picture, data, window)
     tries = stretch.collect(lengths, deadline)
-    model = CalmModel.learn(stretch.calm, _noise(tries))
+    model = CalmModel.learn(stretch.calm(), _noise(tries))
     for horizon, least, share in _LOOKS:
         stretch.rate(tries, model)
         tries = nlargest(max(least, len(tries) // share), tries, key=lambda t: t.points)
