@@ -27,12 +27,20 @@ SIGNATURES: dict[FileType, tuple[Signature, ...]] = {
     FileType.BMP: (tuple(b"BM"),),
 }
 
-# Scoring. Half of the score comes from the signature, half from the clues found
-# in the rest of the file. A signature shorter than _FULL_SIGNATURE bytes counts
-# for less, so two letters such as "BM" are never enough on their own.
+# Scoring. Structure weighs more than the signature, because a header is easy to
+# damage or to disguise. A signature shorter than _FULL_SIGNATURE bytes counts for
+# less, so two letters such as "BM" are never enough on their own.
+_SIGNATURE_WEIGHT = 0.4
+_CLUE_WEIGHT = 0.6
 _THRESHOLD = 0.35
 _FULL_SIGNATURE = 6
 _JUNK_PENALTY = 0.1
+
+# Other files often contain whole images. Clues only count when the start of the
+# file points to the same type: by a signature of at least this strength, or by a
+# structure that has to come early.
+_ANCHOR_STRENGTH = 0.25
+_ANCHOR_WINDOW = 512
 
 # Alignment costs. A whole run of junk costs the same as its first byte, so one
 # long insertion counts as one event.
@@ -110,29 +118,39 @@ class Identification:
     candidates: tuple[Candidate, ...]
 
 
+# A bare chunk name proves nothing: text about PNG files contains it too. Ask for
+# the length before it, or for the bytes that must follow it.
+_IHDR = re.compile(rb"\x00\x0dIHDR|IHDR\0\0")
+_IDAT = re.compile(rb"\x00...IDAT|IDAT[\x08-\x78][\x01\x5e\x9c\xda]", re.DOTALL)
+_IEND = re.compile(rb"\0\0\0\0IEND|IEND\xae\x42\x60\x82")
+_DQT = re.compile(rb"\xff\xdb\x00[\x43\x84]")
+_SOF = re.compile(rb"\xff[\xc0-\xc2]\x00[\x0b\x11\x14]\x08")
+_DHT = re.compile(rb"\xff\xc4[\x00\x01].[\x00\x01\x10\x11]", re.DOTALL)
+_SOS = re.compile(rb"\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]")
+_GIF_BLOCK = re.compile(rb"\x21\xf9\x04|\x2c\0\0\0\0")
+
+
 def _png_clues(data: bytes) -> dict[str, bool]:
-    # A bare name proves nothing: text about PNG files contains it too. Ask for the
-    # length before it, or the bytes that must follow it.
     return {
-        "IHDR": re.search(rb"\x00\x0dIHDR|IHDR\0\0", data) is not None,
-        "IDAT": re.search(rb"\x00...IDAT|IDAT[\x08-\x78][\x01\x5e\x9c\xda]", data, re.S)
-        is not None,
-        "IEND": re.search(rb"\0\0\0\0IEND|IEND\xae\x42\x60\x82", data) is not None,
+        "IHDR": _IHDR.search(data) is not None,
+        "IDAT": _IDAT.search(data) is not None,
+        "IEND": _IEND.search(data) is not None,
     }
 
 
 def _jpeg_clues(data: bytes) -> dict[str, bool]:
     return {
-        "JFIF/Exif": re.search(rb"JFIF\0|Exif\0\0", data[:4096]) is not None,
-        "DQT": re.search(rb"\xff\xdb\x00[\x43\x84]", data) is not None,
-        "SOF": re.search(rb"\xff[\xc0-\xc2]\x00[\x0b\x11\x14]\x08", data) is not None,
+        "DQT": _DQT.search(data) is not None,
+        "SOF": _SOF.search(data) is not None,
+        "DHT": _DHT.search(data) is not None,
+        "SOS": _SOS.search(data) is not None,
         "EOI": b"\xff\xd9" in data[-64:],
     }
 
 
 def _gif_clues(data: bytes) -> dict[str, bool]:
     return {
-        "BLOCK": re.search(rb"\x21\xf9\x04|\x2c\0\0\0\0", data[:2048]) is not None,
+        "BLOCK": _GIF_BLOCK.search(data, 0, 2048) is not None,
         "TRAILER": b"\x00\x3b" in data[-64:],
     }
 
@@ -156,6 +174,11 @@ _CLUES: dict[FileType, Callable[[bytes], dict[str, bool]]] = {
     FileType.BMP: _bmp_clues,
 }
 
+_EARLY: dict[FileType, tuple[re.Pattern[bytes], ...]] = {
+    FileType.PNG: (_IHDR,),
+    FileType.JPEG: (_DQT, _SOF, _DHT),
+}
+
 
 def _strength(match: SignatureMatch) -> float:
     share = match.matched / match.expected
@@ -164,12 +187,22 @@ def _strength(match: SignatureMatch) -> float:
     return max(0.0, share) * min(1.0, match.matched / _FULL_SIGNATURE)
 
 
+def _is_anchored(data: bytes, file_type: FileType, strength: float) -> bool:
+    if strength >= _ANCHOR_STRENGTH or file_type is FileType.BMP:  # BMP clues are all early
+        return True
+    patterns = _EARLY.get(file_type, ())
+    return any(pattern.search(data, 0, _ANCHOR_WINDOW) for pattern in patterns)
+
+
 def _candidate(data: bytes, file_type: FileType) -> Candidate:
     matches = (match_signature(data, signature) for signature in SIGNATURES[file_type])
     signature = max(matches, key=_strength)
+    strength = _strength(signature)
     clues = _CLUES[file_type](data)
-    found = tuple(name for name, present in clues.items() if present)
-    score = 0.5 * _strength(signature) + 0.5 * len(found) / len(clues)
+    found: tuple[str, ...] = ()
+    if _is_anchored(data, file_type, strength):
+        found = tuple(name for name, present in clues.items() if present)
+    score = _SIGNATURE_WEIGHT * strength + _CLUE_WEIGHT * len(found) / len(clues)
     return Candidate(file_type, score, signature, found)
 
 
