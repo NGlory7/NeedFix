@@ -39,7 +39,7 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
 .notch.ask { background: var(--ask); color: var(--ink); z-index: 2; }
 .notch[aria-pressed=true] { box-shadow: inset 0 0 0 2px #fff; }
 .notch:focus-visible { outline: 3px solid var(--ink); outline-offset: 0; clip-path: none; }
-.ask-panel > .hint { border-left: 4px solid var(--ask); background: var(--ask-wash); padding: 8px 12px; margin: 14px 0 0; }
+.ask-panel > .hint { border-left: 4px solid var(--ask); background: var(--ask-wash); padding: 8px 12px; margin: 14px 0 10px; }
 .fault { position: absolute; left: 58px; right: -34px; border-top: 2px dashed var(--ask); pointer-events: none; }
 .caption { margin: 9px 0 0 58px; font-size: 14px; color: var(--soft); min-height: 21px; }
 .caption b { color: var(--ink); font-weight: 600; }

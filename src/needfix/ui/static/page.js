@@ -102,15 +102,15 @@ async function act(path, body) {
   busy = true;
   draw();
   try {
-    const answer = await ask(path, { version: view.version, ...body });
+    const next = await (await ask(path, { version: view.version, ...body })).json();
     $("note").hidden = true;
     busy = false;
-    take(await answer.json());
+    take(next);
   } catch (error) {
     busy = false;
     note(error instanceof Refused ? error.message : texts.lost);
-    draw();
   }
+  draw(); // the new view may have come another way already
 }
 
 const cut = () => selected && !working() && act("/api/cut", selected);
