@@ -6,8 +6,11 @@ NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü
 hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle silinerek
 çözüldüğü bir CTF sorusundan geldi.
 
-**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine birkaç çöp karışmış PNG
-dosyalarını onarır. Çöp sayısı arttıkça sonuç daha sık kısmi kalır.
+**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG
+dosyalarını onarır. Az çöpü kendi başına bulur, çok çöpte hangi silmenin doğru olduğunu
+sana sorar.
+
+![Onarım ekranı: solda yarısı açılmış resim, sağda aday silmeler, altta baytlar](docs/images/ekran.jpg)
 
 ## İlkeler
 
@@ -26,17 +29,19 @@ dosyalarını onarır. Çöp sayısı arttıkça sonuç daha sık kısmi kalır.
 | 0.4 | `scan`: PNG'deki hasarın haritası |
 | 0.5 | `repair`: az çöplü PNG'nin sağlama toplamlarıyla kanıtlanan onarımı |
 | 0.6 | Çok çöplü PNG'nin resme bakarak onarımı |
-| 0.7 | JPEG onarımı |
-| 0.8 | GIF ve BMP onarımı |
-| 0.9 | Belirsiz yerler için onarım ekranı |
+| 0.7 | `ui`: belirsiz yerleri soran onarım ekranı; daha hızlı arama |
+| 0.8 | JPEG onarımı |
+| 0.9 | GIF ve BMP onarımı |
 
 ## Kurulum
 
 Python 3.12 veya üstü gerekir.
 
 ```
-pip install git+https://github.com/NGlory7/NeedFix
+pip install "needfix[ui] @ git+https://github.com/NGlory7/NeedFix"
 ```
+
+Onarım ekranını kullanmayacaksan `needfix[ui]` yerine `needfix` yaz, o zaman Flask kurulmaz.
 
 ## Kullanım
 
@@ -88,8 +93,30 @@ Bilinen sınırlar:
 
 - Bir parçada çok sayıda çöp varsa çoğu zaman tamamı çözülemez, aşağıdaki ölçüme bak. PNG
   dosyalarının çoğu bütün görseli tek parçada tutar.
-- Geçmeli ve renk başına 16 bitlik görsellerde bir parçada ikiden çok çöp çözülmez. 64
-  bayttan uzun çöpler ancak en fazla iki çöp kaldığında bulunur.
+- Birbirine birkaç yüz bayttan yakın iki çöp resme bakarak çoğu zaman bulunamaz, ekranda da.
+- Geçmeli ve renk başına 16 bitlik görsellerde bir parçada ikiden çok çöp kendiliğinden
+  çözülmez, ekranda elle silinebilir. 64 bayttan uzun çöpler ancak en fazla iki çöp
+  kaldığında bulunur.
+- Bir parçanın uzunluk, ad veya sağlama alanına çöp girmişse ve aynı parçada başka çöpler de
+  varsa parça elle de çözülemeyebilir.
+
+### Onarım ekranı
+
+`needfix ui DOSYA`, onarımı tarayıcıda açar. NeedFix önce kendi başına dener (en fazla
+20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu satırı gösterir,
+sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
+
+- Resmin düzgün devam ettiği kareyi seç ve sil. Çok belirgin olanları NeedFix kendisi siler.
+- Bozulma aslında başka bir satırda başlıyorsa resimde o satıra tıkla, NeedFix orayı arar.
+- Hiçbiri uymuyorsa baytları alttaki tablodan kendin seç.
+- Yanlış silmeyi geri al ya da resmin yanındaki işaretinden yerine koy.
+
+Son bir iki çöpü yine sağlama toplamı bulur ve sonucu kanıtlar. Geçmeli ve renk başına 16
+bitlik resimlerde aday çıkmaz, orada yalnızca elle silinir. Her iş klavyeyle de yapılabilir.
+
+Ekran yalnızca senin bilgisayarında çalışır: hiçbir şeyi internete göndermez, dışarıdan bir
+şey yüklemez ve adresindeki gizli anahtar olmadan yanıt vermez. Özgün dosya değişmez; sonuç
+sen kaydedince `<ad>.fixed.png` olarak yazılır. Kapatmak için komut penceresinde Ctrl+C'ye bas.
 
 `needfix scan DOSYA`, bir PNG dosyasında hangi parçaların bozuk olduğunu ve
 dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
@@ -133,21 +160,36 @@ belirler.
 ### Ölçülen onarım başarısı
 
 Tek bir Windows 11 bilgisayarında, `C:/Windows/SystemApps` altından rastgele seçilen
-5 KB-2 MB arası 100 PNG, 2026-12-22, seed 1, bozuk başlık, 4-20 baytlık çöpler. Birebir
+5 KB-2 MB arası 100 PNG, 2026-12-23, seed 1, bozuk başlık, 4-20 baytlık çöpler. Birebir
 geri gelen dosyalar sayıldı:
 
 | Dosya başına çöp | Rastgele bayt | Tek bayt tekrarı | Desen tekrarı | Yanlış doğrulanan |
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
-| 2 | 99/100 | 98/100 | 100/100 | 0 |
-| 3 | 19/25 | 11/25 | 16/25 | 0 |
-| 4 | 4/10 | 7/10 | 3/10 | 0 |
-| 6 | 1/10 | 2/10 | 0/10 | 0 |
-| 10 | 0/10 | 0/10 | 0/10 | 0 |
+| 2 | 100/100 | 100/100 | 100/100 | 0 |
+| 3 | 18/25 | 14/25 | 16/25 | 0 |
+| 4 | 4/10 | 7/10 | 4/10 | 0 |
+| 6 | 3/10 | 3/10 | 1/10 | 0 |
+| 10 | 1/10 | 1/10 | 1/10 | 0 |
 
-Her dosyaya tek işlem ve 60 saniye verildi; `repair` en fazla 8 işlem kullanır. İki çöpte
-çözülemeyen üç dosya, 1,7-1,9 MB'lık tek parçalardır. Aramanın ayarları aynı klasördeki
-dosyalarla seçildi, bu yüzden başka görsellerde daha düşük oran beklenmelidir.
+Her dosyaya tek işlem ve 60 saniye verildi; `repair` en fazla 8 işlem kullanır. Aramanın
+ayarları aynı klasördeki dosyalarla seçildi, bu yüzden başka görsellerde daha düşük oran
+beklenmelidir.
+
+Bu görsellerin çoğu küçük simgedir. Fotoğraflarda resme bakmak daha çok şey söyler. Aynı
+bilgisayarda `C:/Windows/Web` altından 8 fotoğraf en çok 420 piksellik PNG'ye çevrildi
+(yaklaşık 100 KB, tek parça; `bench --as-png 420`, seed 2, dosya başına 8 işlem ve 60 sn):
+
+| Dosya başına çöp | Rastgele bayt | Tek bayt tekrarı | Desen tekrarı | Yanlış doğrulanan |
+|---|---|---|---|---|
+| 3 | 8/8 | 7/8 | 7/8 | 0 |
+| 6 | 1/8 | 6/8 | 4/8 | 0 |
+| 10 | 2/8 | 2/8 | 3/8 | 0 |
+
+Onarım ekranı da aynı boyda 24 dosyayla denendi: 12 fotoğraf, ikişer rastgele hasar, dosya
+başına 10 çöp. Düzgün devam eden kareyi hep seçen bir taklit kullanıcı 15 dosyayı bitirdi;
+dosya başına ortalama 8 soru, soru başına yaklaşık 1 saniye bekleme. Takılanların çoğunda
+iki çöpün arası 500 bayttan azdı.
 
 ### Ölçülen tanıma başarısı
 
@@ -168,7 +210,7 @@ bir görsel bulunan, tanınmayan türde bir dosya karıştırılabilir.
 ## Geliştirme
 
 ```
-pip install -e ".[dev]"
+pip install -e ".[dev,ui]"
 ruff check . && ruff format --check . && mypy && pytest
 ```
 

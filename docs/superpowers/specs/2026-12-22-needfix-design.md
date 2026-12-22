@@ -181,6 +181,13 @@ Görünüm, tıklanabilir bir maketle 2026-12-22'de onaylandı: [2026-12-22-need
 - Kullanıcı motorun işaretlemediği baytları da seçip silebilir.
 - Her adım geri alınabilir.
 - Kullanıcı kararından sonra motor kalan belirsizleri yeniden dener.
+- Resimde bozulmanın başladığı satıra tıklanınca motor adayları orada arar (planla birlikte onaylandı).
+
+Uygulama sırasında öğrenilenler:
+
+- İkiz silmeler (birkaç bayt kaymış, resimde aynı görünen) en sonda CRC ile seçilir. Birbirine yakın iki çöpün yerine yapılmış tek bir kaba silme de en sonda CRC'nin bulduğu iki kesin parçayla değiştirilir.
+- Küçük bir parçada CRC rastlantıyla da tutabilir. Bir çözüm ancak arkasındaki sağlam veri de açılıyorsa kabul edilir, kullanıcı onu geri alabilir.
+- Birbirine birkaç yüz bayttan yakın iki çöp, resme bakarak çoğu zaman bulunamıyor. Denenen "iki adım ileri bakma" yanlış silmelere yol açtığı için alınmadı. Denenmemiş bir fikir: zlib verisi 10-30 KB'lık bloklardan oluşur ve her bloğun başı tanınabilir. Böylece çözülemeyen bir yerin arkasından devam edilip orası en sona bırakılabilir.
 
 ## 9. Mimari
 
@@ -246,7 +253,7 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 3 | Düzenleme listesi, aday bulma, rapor, `scan` | v0.4.0 |
 | 4a | PNG'nin kesin onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
 | 4b | PNG'de resme bakarak çok sayıda çöpü ayıklama | v0.6.0 |
-| 7 | Ekran, `ui` (kullanıcının kararıyla öne alındı) | v0.7.0 |
+| 7 | Hızlı arama ve ekran, `ui` (kullanıcının kararıyla öne alındı) | v0.7.0 |
 | 5 | JPEG onarımı | v0.8.0 |
 | 6 | GIF ve BMP onarımı | v0.9.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |

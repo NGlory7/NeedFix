@@ -6,8 +6,10 @@ NeedFix takes an image file whose bytes have been mixed with junk, works out
 what kind of file it is, finds the damage and repairs it. The idea comes from a CTF
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
-**Status:** early development. NeedFix repairs PNG files with a damaged header and a few
-pieces of junk. The more junk there is, the more often the result is only partial.
+**Status:** early development. NeedFix repairs PNG files with a damaged header and junk
+inside. It finds little junk alone. When there is much, it asks you which deletion is right.
+
+![The repair screen: a half unpacked picture, deletions to choose from, and the bytes](docs/images/ekran.jpg)
 
 ## Principles
 
@@ -26,19 +28,20 @@ pieces of junk. The more junk there is, the more often the result is only partia
 | 0.4 | `scan`: map the damage in a PNG file |
 | 0.5 | `repair`: PNG files with little junk, proven by checksums |
 | 0.6 | PNG files with much junk, guided by the picture |
-| 0.7 | JPEG repair |
-| 0.8 | GIF and BMP repair |
-| 0.9 | Review screen for uncertain regions |
+| 0.7 | `ui`: a screen that asks about uncertain places; a faster search |
+| 0.8 | JPEG repair |
+| 0.9 | GIF and BMP repair |
 
 ## Install
 
 Requires Python 3.12 or newer.
 
 ```
-pip install git+https://github.com/NGlory7/NeedFix
+pip install "needfix[ui] @ git+https://github.com/NGlory7/NeedFix"
 ```
 
-The command line speaks Turkish.
+Without the repair screen, write `needfix` instead of `needfix[ui]`, and Flask is not
+installed. The command line and the screen speak Turkish.
 
 ## Use
 
@@ -94,8 +97,33 @@ Known limits:
 
 - Many pieces of junk in one chunk are often not solved completely, see the measurement
   below. Most PNG files keep the whole picture in one chunk.
-- More than two pieces in a chunk are not solved for interlaced pictures and for 16 bits
-  per colour, and pieces longer than 64 bytes are only found if at most two are left.
+- Two pieces closer to each other than a few hundred bytes can rarely be found by looking at
+  the picture, on the screen neither.
+- More than two pieces in a chunk are not found for interlaced pictures and for 16 bits per
+  colour, but can be deleted by hand on the screen. Pieces longer than 64 bytes are only
+  found if at most two are left.
+- Junk inside the length, the name or the checksum of a chunk, together with more pieces in
+  the same chunk, may be impossible to solve even by hand.
+
+### The repair screen
+
+`needfix ui FILE` opens the repair in the browser. NeedFix first tries alone, for up to 20
+seconds (`--budget`). For every piece of junk that is left it shows the row where the
+picture breaks, offers a few deletions together with their results, and asks:
+
+- Choose the one where the picture goes on properly. NeedFix deletes clear cases itself.
+- If the picture breaks at another row, click that row, and NeedFix searches there.
+- If nothing fits, choose the bytes yourself in the table below.
+- Undo a wrong deletion, or put it back with its mark beside the picture.
+
+The checksum still finds the last one or two pieces and proves the result. For interlaced
+pictures and 16 bits per colour there are no suggestions, only the choice by hand.
+Everything can be done with the keyboard.
+
+The screen runs on your computer only: it sends nothing to the internet, loads nothing from
+elsewhere, and does not answer without the secret key in its address. The input file stays
+as it is; the result is written to `<name>.fixed.png` when you save it. Ctrl+C in the
+terminal closes the screen.
 
 `needfix scan FILE` shows which chunks of a PNG file are damaged and, where the
 file reveals it, how many bytes too many they hold:
@@ -141,21 +169,35 @@ insertions and `--limit` the number of files.
 ### Measured repair
 
 100 random PNG files of 5 KB to 2 MB below `C:/Windows/SystemApps` on one Windows 11
-computer, 2026-12-22, seed 1, damaged header, junk of 4-20 bytes. Counted are files
+computer, 2026-12-23, seed 1, damaged header, junk of 4-20 bytes. Counted are files
 that came back byte for byte:
 
 | Insertions per file | Random bytes | One byte repeated | Pattern repeated | Wrongly verified |
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
-| 2 | 99/100 | 98/100 | 100/100 | 0 |
-| 3 | 19/25 | 11/25 | 16/25 | 0 |
-| 4 | 4/10 | 7/10 | 3/10 | 0 |
-| 6 | 1/10 | 2/10 | 0/10 | 0 |
-| 10 | 0/10 | 0/10 | 0/10 | 0 |
+| 2 | 100/100 | 100/100 | 100/100 | 0 |
+| 3 | 18/25 | 14/25 | 16/25 | 0 |
+| 4 | 4/10 | 7/10 | 4/10 | 0 |
+| 6 | 3/10 | 3/10 | 1/10 | 0 |
+| 10 | 1/10 | 1/10 | 1/10 | 0 |
 
-Every file got one process and 60 seconds; `repair` uses up to 8 processes. The three
-failures with two insertions are single chunks of 1.7 to 1.9 MB. The settings of the search were chosen with
-files from the same folder, so expect less on other pictures.
+Every file got one process and 60 seconds; `repair` uses up to 8 processes. The settings of
+the search were chosen with files from the same folder, so expect less on other pictures.
+
+Most of these pictures are small icons. Photos tell more to someone who looks at them. On the
+same computer, 8 photos below `C:/Windows/Web` were turned into PNG files of at most 420
+pixels (about 100 KB, one chunk; `bench --as-png 420`, seed 2, 8 processes and 60 s each):
+
+| Insertions per file | Random bytes | One byte repeated | Pattern repeated | Wrongly verified |
+|---|---|---|---|---|
+| 3 | 8/8 | 7/8 | 7/8 | 0 |
+| 6 | 1/8 | 6/8 | 4/8 | 0 |
+| 10 | 2/8 | 2/8 | 3/8 | 0 |
+
+The repair screen was tried on 24 files of this size: 12 photos, damaged at random twice,
+with ten pieces of junk each. A simulated person who always chooses the picture that goes on
+properly finished 15 of them, with 8 questions per file and about one second of waiting per
+question on average. In most of the others, two pieces were less than 500 bytes apart.
 
 ### Measured recognition
 
@@ -176,7 +218,7 @@ them, but an unknown kind of container that starts with a whole image can be.
 ## Develop
 
 ```
-pip install -e ".[dev]"
+pip install -e ".[dev,ui]"
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
