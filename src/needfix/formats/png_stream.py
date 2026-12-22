@@ -17,6 +17,7 @@ _ADAM7 = (
     (0, 1, 1, 2),
 )
 _OUTPUT_STEP = 256 * 1024
+_INPUT_STEP = 256
 _MAX_FILTER = 4
 
 PIXEL_FORMATS = tuple((depth, colour) for colour, depths in _DEPTHS.items() for depth in depths)
@@ -118,6 +119,22 @@ class StreamCheck:
             if not data and len(rows) < _OUTPUT_STEP:
                 break
         return True
+
+    def along(self, data: bytes, step: int) -> tuple[list["StreamCheck"], int | None]:
+        """Copies of this stream after every `step` bytes of the data that can be unpacked.
+
+        Also tells how much can be unpacked at most, or None when all of it can.
+        """
+        streams = [self.copy()]
+        for start in range(0, len(data), step):
+            check = streams[-1].copy()
+            if not check.feed(data[start : start + step]):
+                check = streams[-1].copy()
+                while check.feed(data[start : start + _INPUT_STEP]):
+                    start += _INPUT_STEP
+                return streams, start + _INPUT_STEP
+            streams.append(check)
+        return streams, None
 
     def _accept(self, rows: bytes) -> bool:
         begin, self.size = self.size, self.size + len(rows)

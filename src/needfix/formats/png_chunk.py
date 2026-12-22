@@ -30,6 +30,12 @@ class ChunkFix:
     edits: tuple[Edit, ...]
     pieces: int
 
+    @property
+    def untouched(self) -> int:
+        """How many bytes at the start of the content were already right."""
+        first = min((edit.offset for edit in self.edits), default=8 + len(self.content))
+        return max(0, min(first - 8, len(self.content)))
+
 
 @dataclass(frozen=True, slots=True)
 class Frame:
@@ -104,7 +110,9 @@ def _between_name_and_crc(raw: bytes, expected: bytes | None) -> Iterator[ChunkF
         yield ChunkFix(name, raw[body : end - 4], edits, 2)
 
 
-def _solutions(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[ChunkFix]:
+def _solutions(
+    raw: bytes, expected: bytes | None, deadline: float, window: tuple[int, int] | None
+) -> Iterator[ChunkFix]:
     known = list(frames(raw, expected))
     crc = int.from_bytes(raw[-4:])
 
@@ -121,6 +129,7 @@ def _solutions(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[
             zlib.crc32(frame.name),
             crc,
             max_pieces=pieces,
+            window=window if frame.body == 8 else None,
             deadline=deadline,
         )
         for deletions in found:
@@ -196,11 +205,17 @@ def _fix_iend(raw: bytes) -> ChunkFix:
     return ChunkFix(b"IEND", b"", tuple(edits), pieces)
 
 
-def fix_chunk(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[ChunkFix]:
+def fix_chunk(
+    raw: bytes,
+    expected: bytes | None,
+    deadline: float,
+    window: tuple[int, int] | None = None,
+) -> Iterator[ChunkFix]:
     """Find every repair that makes the CRC fit, those with the least junk first.
 
     `raw` is the chunk with any junk around it and `expected` its name, if known. The
-    repairs are calculated one by one, because the later ones take much longer.
+    repairs are calculated one by one, because the later ones take much longer. The
+    `window` tells where in the content the first piece of junk starts, if that is known.
     """
     if expected == b"IEND":
         yield _fix_iend(raw)
@@ -208,7 +223,7 @@ def fix_chunk(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[C
     if len(raw) < _OVERHEAD:
         return
     seen = set()
-    for solution in _solutions(raw, expected, deadline):
+    for solution in _solutions(raw, expected, deadline, window):
         key = hash((solution.name, solution.content))
         if key not in seen:
             seen.add(key)

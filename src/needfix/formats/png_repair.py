@@ -5,6 +5,7 @@ import re
 import time
 import warnings
 import zlib
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -25,6 +26,9 @@ _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _LONG_HEAD = 256
 _SMALLEST_HEADER = 17  # the content and the CRC
 _MAX_HEADERS = 20
+_LIKELY = 32 * 1024
+_MIN_STEP = 4096
+_MAX_STREAMS = 64
 _SPLIT_NAME = re.compile(
     b"|".join(
         name[:cut] + b".{1,64}?" + name[cut:] for name in (b"IDAT", b"IEND") for cut in (1, 2, 3)
@@ -191,8 +195,10 @@ class _HeaderSearch:
         self._frame = next(
             (f for f in frames(raw, b"IHDR") if len(raw) - 4 - f.body == f.length), None
         )
-        solved = [f for f in islice(fix_chunk(raw, b"IHDR", deadline), 50) if self._usable(f)]
-        self.candidates = solved[:_MAX_HEADERS] or list(self._by_changes())
+        fits = [f for f in islice(fix_chunk(raw, b"IHDR", deadline), 50) if self._usable(f)]
+        self.solved = bool(fits)
+        """Whether the CRC confirms the candidates with nothing but junk removed."""
+        self.candidates = fits[:_MAX_HEADERS] or list(self._by_changes())
 
     @staticmethod
     def _usable(fix: ChunkFix) -> bool:
@@ -242,8 +248,16 @@ class _Part:
     expected: bytes | None
 
 
-def _picture_fixes(raw: bytes, deadline: float) -> Iterator[ChunkFix]:
-    yield from fix_chunk(raw, b"IDAT", deadline)
+def _picture_fixes(raw: bytes, reach: int | None, deadline: float) -> Iterator[ChunkFix]:
+    """Every repair of a picture chunk. `reach` is the most that can be unpacked as it is."""
+    if reach is None:
+        yield from fix_chunk(raw, b"IDAT", deadline)
+    else:
+        # Mostly the junk is just in front of the place where unpacking fails.
+        if reach > 2 * _LIKELY:
+            half = _share(deadline, 2)
+            yield from fix_chunk(raw, b"IDAT", half, (reach - _LIKELY, reach))
+        yield from fix_chunk(raw, b"IDAT", deadline, (0, reach))
     # Perhaps only the CRC was overwritten. The checksum of the picture data decides.
     for frame in frames(raw, b"IDAT"):
         content = raw[frame.body : -4]
@@ -259,25 +273,61 @@ class _Unit:
     def __init__(self, parts: list[_Part], healthy: bool) -> None:
         self.parts = parts
         self.healthy = healthy
-        self._known: list[ChunkFix] = []
-        self._more: Iterator[ChunkFix] | None = None
-        if healthy:
-            content = b"".join(part.raw[8:-4] for part in parts)
-            self._known, self._more = [ChunkFix(b"IDAT", content, (), 0)], iter(())
+        self._attempts: dict[int, _Attempt] = {}
 
-    def fixes(self, deadline: float) -> Iterator[ChunkFix]:
-        """The repairs; those found before are not calculated again."""
-        if self._more is None:
-            self._more = _picture_fixes(self.parts[0].raw, deadline)
+    def follow(
+        self, stream: StreamCheck, deadline: float
+    ) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+        """The repairs that fit behind the stream, each with the stream after it."""
+        if self.healthy:
+            content = b"".join(part.raw[8:-4] for part in self.parts)
+            after = stream.copy()
+            if after.feed(content):
+                yield ChunkFix(b"IDAT", content, (), 0), after
+            return
+        # What was found before is not searched again.
+        if stream.size not in self._attempts:
+            self._attempts[stream.size] = _Attempt(self.parts[0].raw, stream, deadline)
+        yield from self._attempts[stream.size]
+
+
+class _Attempt:
+    """The search for a repair of one chunk behind a given stream."""
+
+    def __init__(self, raw: bytes, stream: StreamCheck, deadline: float) -> None:
+        self._known: list[tuple[ChunkFix, StreamCheck]] = []
+        self._more = self._search(raw, stream, deadline)
+
+    def __iter__(self) -> Iterator[tuple[ChunkFix, StreamCheck]]:
         index = 0
         while True:
             if index == len(self._known):
-                fix = next(self._more, None)
-                if fix is None:
+                found = next(self._more, None)
+                if found is None:
                     return
-                self._known.append(fix)
+                self._known.append(found)
             yield self._known[index]
             index += 1
+
+    @staticmethod
+    def _search(
+        raw: bytes, stream: StreamCheck, deadline: float
+    ) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+        body = raw[8:-4]
+        starts, reach = [0], None
+        streams = [stream]  # item i has unpacked body[:starts[i]]
+        if raw[4:8] == b"IDAT":
+            step = max(_MIN_STEP, len(body) // _MAX_STREAMS)
+            streams, reach = stream.along(body, step)
+            starts = [index * step for index in range(len(streams))]
+        for fix in _picture_fixes(raw, reach, deadline):
+            if time.monotonic() > deadline:
+                return
+            # Continue from the last stream in front of the first change.
+            index = bisect_right(starts, fix.untouched) - 1
+            after = streams[index].copy()
+            if after.feed(fix.content[starts[index] :]):
+                yield fix, after
 
 
 def _units(parts: Iterable[_Part]) -> list[_Unit]:
@@ -305,26 +355,23 @@ def _solve_picture(
     """
     chosen: list[ChunkFix] = []
     best: list[ChunkFix] = []
-    streams = [StreamCheck(header)]
-    options = [units[0].fixes(_share(deadline, len(units)))] if units else []
+    options = []
+    if units:
+        options.append(units[0].follow(StreamCheck(header), _share(deadline, len(units))))
     while options:
-        fix = next(options[-1], None)
-        if fix is None or time.monotonic() > deadline:
+        found = next(options[-1], None) if time.monotonic() < deadline else None
+        if found is None:
             options.pop()
             if chosen:
                 chosen.pop()
-                streams.pop()
             continue
-        stream = streams[-1].copy()
-        if not stream.feed(fix.content):
-            continue
+        fix, stream = found
         if len(chosen) + 1 > len(best):
             best = [*chosen, fix]
         if len(chosen) + 1 < len(units):
             chosen.append(fix)
-            streams.append(stream)
             left = len(units) - len(chosen)
-            options.append(units[len(chosen)].fixes(_share(deadline, left)))
+            options.append(units[len(chosen)].follow(stream, _share(deadline, left)))
         elif stream.finished:
             return [*chosen, fix], stream
     return best, None
@@ -537,7 +584,7 @@ class _Repair:
                 fix, choice, proven = candidate, found, stream is not None
             if stream:
                 break
-        if not proven and (fix is None or fix.edits):
+        if not proven and not search.solved:
             found, stream = _solve_picture(None, units, self.deadline)
             sized = next(search.by_size(stream.size), None) if stream else None
             if sized:
@@ -563,9 +610,8 @@ class _Repair:
             part = unit.parts[0]
             fix = choice[index] if index < len(choice) else None
             if index > len(choice):  # behind the first unsolved part only the CRC can tell
-                fix = next(unit.fixes(_share(self.deadline, len(units) - index)), None)
-                if fix and any(edit.reason == "crc" for edit in fix.edits):
-                    fix = None
+                share = _share(self.deadline, len(units) - index)
+                fix = next(fix_chunk(part.raw, b"IDAT", share), None)
             if fix is None:
                 self.unsolved.append(part.region)
                 self.edits += _moved(_salvage(part.raw), part.region.offset)

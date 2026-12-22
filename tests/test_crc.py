@@ -83,3 +83,16 @@ def test_end_of_data_is_found_by_its_crc():
     assert find_end(good, PREFIX) is None
     assert find_end(b"", PREFIX) is None
     assert find_end(PREFIX.to_bytes(4), PREFIX) == 0
+
+
+def test_window_limits_where_the_first_piece_starts():
+    good = random.Random(8).randbytes(3000)
+    crc = zlib.crc32(good, PREFIX)
+    one = good[:1000] + b"\x01\x02\x03" + good[1000:]
+    two = one[:2000] + b"\x07\x08" + one[2000:]
+    for data, surplus in ((one, 3), (two, 5)):
+        found = find_deletions(data, surplus, PREFIX, crc, window=(900, 1000))
+        assert good in [remove(data, deletions) for deletions in found]
+        assert all(900 <= deletions[0][0] <= 1000 for deletions in found)
+        assert find_deletions(data, surplus, PREFIX, crc, window=(0, 990)) == []
+        assert find_deletions(data, surplus, PREFIX, crc, window=(1010, 1100)) == []
