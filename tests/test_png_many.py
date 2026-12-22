@@ -144,3 +144,21 @@ def test_crc_finds_a_twin_that_is_not_the_likeliest_one():
     )
     step = problem(body).work(Task(deletions, tuple(twins)))
     assert remove(body, step.results[0]) == GOOD
+
+
+@pytest.mark.parametrize("left", [1, 2])
+def test_crc_corrects_a_twin_and_finds_the_last_pieces(left):
+    """A person or the engine chose a place that looks right but is a few bytes off."""
+    body, junk = damage(3, 6)
+    known = junk[: 6 - left]
+    twins = [(offset, offset + 1, offset + 2) for offset, _ in known]
+    twins[1] = (junk[1][0] + 1, junk[1][0], junk[1][0] + 2)
+    twins[2] = (junk[2][0] - 3, junk[2][0] + 4, junk[2][0])
+    deletions = tuple((twin[0], length) for twin, (_, length) in zip(twins, known, strict=True))
+    task = Task(deletions, tuple(twins))
+    step = problem(body).work(task)
+    results = step.results
+    for _, later in step.tasks:
+        if later.only_finish and not results:
+            results = problem(body).work(later).results
+    assert remove(body, results[0]) == GOOD

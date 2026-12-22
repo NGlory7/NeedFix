@@ -5,7 +5,7 @@ from itertools import pairwise
 
 import pytest
 
-from needfix.crc import LastDeletion, combine, find_deletions, find_end, remove, shift
+from needfix.crc import LastDeletion, combine, find_deletions, find_end, find_two, remove, shift
 
 PREFIX = zlib.crc32(b"IDAT")
 
@@ -140,3 +140,18 @@ def test_combined_deletions_give_the_same_bytes():
             deletions, rest = combine(deletions, (new,)), remove(rest, (new,))
             assert remove(data, deletions) == rest
             assert all(a + n < b for (a, n), (b, _) in pairwise(deletions))
+
+
+def test_two_pieces_behind_one_of_many_beginnings():
+    """The CRC tells at once which beginning is right and where both pieces are."""
+    rng = random.Random(8)
+    good = rng.randbytes(6000)
+    data = good[:2000] + b"\x07" * 5 + good[2000:4500] + rng.randbytes(9) + good[4500:]
+    crc = zlib.crc32(good, zlib.crc32(b"right"))
+    beginnings = [zlib.crc32(b"wrong %d" % number) for number in range(40)]
+    beginnings.insert(23, zlib.crc32(b"right"))
+    found = list(find_two(data, 14, beginnings, crc, [(1500, 2500)]))
+    assert [beginning for beginning, _ in found] == [beginnings[23]] * len(found)
+    assert good in [remove(data, deletions) for _, deletions in found]
+    assert list(find_two(data, 14, beginnings[:20], crc, [(1500, 2500)])) == []
+    assert list(find_two(data, 14, beginnings, crc, [(2600, 3500)])) == []

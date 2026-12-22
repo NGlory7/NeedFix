@@ -10,7 +10,16 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import accumulate
 
-from needfix.crc import Deletions, LastDeletion, Window, combine, find_deletions, remove, shift
+from needfix.crc import (
+    Deletions,
+    LastDeletion,
+    Window,
+    combine,
+    find_deletions,
+    find_two,
+    remove,
+    shift,
+)
 from needfix.formats.png_picture import Layout
 from needfix.formats.png_search import LENGTHS, Picture, find_alarms, guesses
 from needfix.formats.png_stream import Header, StreamCheck
@@ -23,7 +32,8 @@ _MAX_WINDOWS = 24
 _MAX_GUESSES = 12
 TWIN_REACH = 96
 _MAX_COMBINATIONS = 10_000
-_MAX_FINISHED_TWINS = 12
+_MAX_BEGINNINGS_OF_TWO = 64
+_LONGEST_FIRST_WINDOW = 3000
 _MAX_FINISH_WINDOWS = 2
 
 # A path is good when few deletions make much of the picture calm.
@@ -160,12 +170,7 @@ class ManyPieces:
             return self._continue(task, data)
         tasks = []
         for rank, new in enumerate(self._guess(task, data, task.window)):
-            cost = new.cost + rank * _COST_OF_LATER_GUESS
-            if new.only_finish:
-                if self._left(new) > TWO_PIECES:
-                    continue  # which twin is right matters only for the last pieces
-                cost += self._cost_of_last_two()
-            tasks.append((cost, new))
+            tasks.append((new.cost + rank * _COST_OF_LATER_GUESS, new))
         return Step([], tasks)
 
     def _guess(self, task: Task, data: bytes, window: Window) -> Iterator[Task]:
@@ -184,9 +189,6 @@ class ManyPieces:
                 groups.append((guess.length, guess.gain, [guess.offset]))
         for length, gain, offsets in groups[:_MAX_GUESSES]:
             yield task.with_deletion(offsets, length, gain)
-            for offset in offsets[1:_MAX_FINISHED_TWINS]:
-                twin = task.with_deletion([offset], length, gain)
-                yield replace(twin, only_finish=True)
 
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
         """Prepare more guesses, and let the CRC find the last pieces if few bytes are left."""
@@ -206,9 +208,7 @@ class ManyPieces:
     def _windows(self, task: Task, data: bytes) -> Iterator[tuple[float, Task]]:
         """Where to guess next."""
         left = self._left(task)
-        gone = self.surplus - left
-        checked = sum(task.deletions[-1]) - gone if task.deletions else 0
-        alarms = find_alarms(self._picture, data, checked)
+        alarms = find_alarms(self._picture, data, self._checked(task))
         for windows, far in ((alarms.windows, 0.0), (alarms.far_windows, _COST_OF_FAR_WINDOW)):
             for rank, window in enumerate(windows[:_MAX_WINDOWS]):
                 for kind, lengths in enumerate(LENGTHS):
@@ -228,6 +228,12 @@ class ManyPieces:
             return [None]
         size = -(-(high + 1 - low) // self.parts)
         return [(start, min(high, start + size - 1)) for start in range(low, high + 1, size)]
+
+    def _checked(self, task: Task) -> int:
+        """Where the last deletion was, counted from what is left."""
+        if not task.deletions:
+            return 0
+        return sum(task.deletions[-1]) - (self.surplus - self._left(task))
 
     def _cost_of_last_two(self) -> float:
         """In a large chunk it takes as long as several guesses, which are better there."""
@@ -287,14 +293,33 @@ class ManyPieces:
                 yield combine(chosen, more) if more else chosen
 
     def _last_two(self, task: Task, data: bytes) -> Iterator[Deletions]:
-        """Finish with two more deletions if all others are exactly right."""
+        """Finish with two more deletions."""
         left = self._left(task)
+        window = self._first_window(task, data)
+        if window:
+            # The picture tells roughly where the first one is, so many twins can be tried.
+            *_, (low, high, beginnings) = self._beginnings(task, left, len(data))
+            window = max(low, window[0]), min(high, window[1])
+            likely = list(beginnings)[:_MAX_BEGINNINGS_OF_TWO]
+            for prefix, more in find_two(data, left, likely, self.crc, [window], self.deadline):
+                yield combine(beginnings[prefix], more)
         _, reach = self._stream.along(data, _FRONT_STEP)
         windows = near_to_far(len(data) if reach is None else reach)[:_MAX_FINISH_WINDOWS]
         for more in find_deletions(
             data, left, zlib.crc32(self.name), self.crc, windows=windows, deadline=self.deadline
         ):
             yield combine(task.deletions, more)
+
+    def _first_window(self, task: Task, data: bytes) -> Window | None:
+        """Where the first of the missing pieces is according to the picture."""
+        if self.layout is None:
+            return None
+        alarms = find_alarms(self._picture, data, self._checked(task))
+        near = [*alarms.windows[:2], *alarms.far_windows[:1]]
+        if not near:
+            return None
+        low, high = min(low for low, _ in near), max(high for _, high in near)
+        return (low, high) if high - low <= _LONGEST_FIRST_WINDOW else near[0]
 
     def _beginnings(
         self, task: Task, left: int, size: int
@@ -327,7 +352,8 @@ class ManyPieces:
                     for crc, (ranks, before) in known.items()
                     for rank, (effect, deletion) in enumerate(moved[: most + 1 - ranks])
                 }
-            yield low, high, {crc: deletions for crc, (_, deletions) in known.items()}
+            ordered = sorted(known.items(), key=lambda item: item[1][0])
+            yield low, high, {crc: deletions for crc, (_, deletions) in ordered}
             if not left:
                 return  # nothing more to delete, so all stretches are the same
 

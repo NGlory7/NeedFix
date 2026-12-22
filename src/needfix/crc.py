@@ -239,15 +239,18 @@ def _up_all(planes: _Planes) -> _Planes:
 def _two_pieces(
     data: bytes,
     surplus: int,
-    start: int,
+    starts: Sequence[int],
     end: int,
     windows: Sequence[Window],
     deadline: float | None,
-) -> Iterator[Deletions]:
-    """Split the CRC into one part for each cut and look for parts that match."""
+) -> Iterator[tuple[int, Deletions]]:
+    """Split the CRC into one part for each cut and look for parts that match.
+
+    Each result comes with the start that it belongs to.
+    """
     plain = _contributions(data)
     both = _apply(_byte_tables(_up, surplus), plain)
-    goal = shift(end, surplus - len(data)) ^ start ^ both[-1]
+    goal = shift(end, surplus - len(data)) ^ both[-1]
     after = _to_planes(both)
 
     for low, high in windows:
@@ -270,13 +273,14 @@ def _two_pieces(
                     ),
                 )
             )
-            wanted = set(left)
+            # Another start changes what is known on the left side in the same way everywhere.
+            wanted = {state ^ start for start in starts for state in left}
             a, b, c, d = (_combine(m, x[second:]) for m, x in zip(middle, after, strict=True))
             states = _from_planes((a, b, c, d))
             if wanted.isdisjoint(states):
                 continue
             hits = [(place, state) for place, state in enumerate(states) if state in wanted]
-            common = {state for _, state in hits}
+            common = {state ^ start for _, state in hits for start in starts}
             cuts: dict[int, list[int]] = {}
             for place, state in enumerate(left, low):
                 if state in common and _is_leftmost(data, place, first, low):
@@ -284,10 +288,11 @@ def _two_pieces(
             for place, state in hits:
                 if not _is_leftmost(data, place, second):
                     continue
-                for earlier in cuts.get(state, ()):
-                    if earlier + first >= place:
-                        break
-                    yield (earlier, first), (place, second)
+                for start in starts:
+                    for earlier in cuts.get(state ^ start, ()):
+                        if earlier + first >= place:
+                            break
+                        yield start, ((earlier, first), (place, second))
 
 
 def find_end(data: bytes, prefix_crc: int) -> int | None:
@@ -371,4 +376,25 @@ def find_deletions(
     found = _one_piece(data, surplus, start, end, widest)
     yield from found
     if not found and max_pieces > 1 and len(data) <= _MAX_FOR_TWO:
-        yield from _two_pieces(data, surplus, start, end, windows, deadline)
+        for _, deletions in _two_pieces(data, surplus, [start], end, windows, deadline):
+            yield deletions
+
+
+def find_two(
+    data: bytes,
+    surplus: int,
+    prefix_crcs: Sequence[int],
+    crc: int,
+    windows: Sequence[Window],
+    deadline: float | None = None,
+) -> Iterator[tuple[int, Deletions]]:
+    """Delete two pieces when the CRC of what comes before the data is one of many.
+
+    Each result comes with that CRC. Many of them take little time if the windows for
+    the first piece are small.
+    """
+    if not 2 <= surplus <= len(data) <= _MAX_FOR_TWO:
+        return
+    starts = [prefix ^ _ONES for prefix in prefix_crcs]
+    for start, deletions in _two_pieces(data, surplus, starts, crc ^ _ONES, windows, deadline):
+        yield start ^ _ONES, deletions
