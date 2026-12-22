@@ -20,6 +20,7 @@ CHUNK_NAMES = (
 _NAME_PATTERN = re.compile(b"|".join(CHUNK_NAMES))
 # How far behind its expected place a chunk with an unreadable length may start.
 _NEARBY = 64
+_MAX_WORK = 32  # how often the CRC of the whole file may be calculated
 
 
 class _Chunks:
@@ -27,6 +28,7 @@ class _Chunks:
 
     def __init__(self, data: bytes) -> None:
         self._data = data
+        self._work = 0
         self._all = [m.start() - 4 for m in _NAME_PATTERN.finditer(data, 4)]
         self._plausible = [start for start in self._all if self.stated_end(start) <= len(data)]
 
@@ -43,6 +45,10 @@ class _Chunks:
     def crc_fits(self, start: int, end: int, name: bytes | None = None) -> bool:
         """Whether the CRC is right if the chunk ends here (and has this name)."""
         if not start + _OVERHEAD <= end <= len(self._data):
+            return False
+        # Many overlapping chunks, each with a long length, would take forever.
+        self._work += end - start
+        if self._work > _MAX_WORK * len(self._data) + 2**24:
             return False
         content = memoryview(self._data)[start + 8 : end - 4]
         stored = int.from_bytes(self._data[end - 4 : end])

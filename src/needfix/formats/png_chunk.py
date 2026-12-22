@@ -6,9 +6,9 @@ The CRC of the chunk decides. The content of the junk plays no role.
 import time
 import zlib
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from needfix.crc import Window, find_deletions, find_end, remove
+from needfix.crc import Window, accidental_fits, find_deletions, find_end, remove
 from needfix.edits import Edit, Evidence, rewrite
 from needfix.formats.png import CHUNK_NAMES
 
@@ -29,6 +29,12 @@ class ChunkFix:
     content: bytes
     edits: tuple[Edit, ...]
     pieces: int
+    chance: float = 0.0
+    """How many wrong repairs with a right CRC are to be expected."""
+    before: int = 0
+    behind: int = 0
+    """Bytes around the chunk that do not belong to it, if they are enough for another
+    damaged chunk. No edit covers them."""
 
     @property
     def untouched(self) -> int:
@@ -46,10 +52,33 @@ class Frame:
     body: int
     edits: tuple[Edit, ...]
     pieces: int
+    before: int = 0
+    """See ChunkFix."""
+
+
+def may_hold_chunk(raw: bytes) -> bool:
+    """Whether a chunk may hide in these bytes.
+
+    Junk can tear the name of a chunk apart, but its letters stay in order.
+    """
+
+    def has_letters(name: bytes) -> bool:
+        place = 0
+        for letter in name:
+            place = raw.find(letter, place) + 1
+            if not place:
+                return False
+        return True
+
+    return len(raw) >= _OVERHEAD and any(map(has_letters, CHUNK_NAMES))
 
 
 def _delete(offset: int, length: int, reason: str = "junk") -> Edit:
     return Edit.delete(offset, length, reason, Evidence.CERTAIN)
+
+
+def _span(edit: Edit) -> tuple[int, int]:
+    return edit.offset, edit.length
 
 
 def _replace(offset: int, data: bytes, reason: str) -> Edit:
@@ -77,12 +106,19 @@ def frames(raw: bytes, expected: bytes | None) -> Iterator[Frame]:
             header = raw[:offset] + raw[offset + junk : junk + 8]
             length = int.from_bytes(header[:4])
             if header[4:] in names and length <= room - junk:
-                yield Frame(header[4:], length, junk + 8, (_delete(offset, junk),), 1)
+                if offset == 0 and junk >= _OVERHEAD:
+                    yield Frame(header[4:], length, junk + 8, (), 1, junk)
+                else:
+                    yield Frame(header[4:], length, junk + 8, (_delete(offset, junk),), 1)
     if expected == b"IHDR":
         # Its length and name never change, so they may be damaged in any way.
         for body in range(min(room - _IHDR_LENGTH, _MAX_START) + 9):
-            edits = rewrite(raw[:body], _IHDR_START, "header", Evidence.CERTAIN)
-            yield Frame(b"IHDR", _IHDR_LENGTH, body, edits, 1)
+            before = body - 8 if body - 8 >= _OVERHEAD else 0
+            edits = tuple(
+                replace(edit, offset=edit.offset + before)
+                for edit in rewrite(raw[before:body], _IHDR_START, "header", Evidence.CERTAIN)
+            )
+            yield Frame(b"IHDR", _IHDR_LENGTH, body, edits, 1, before)
 
 
 def _check_values(raw: bytes, surplus: int) -> Iterator[tuple[int, bytes, Edit]]:
@@ -104,10 +140,18 @@ def _between_name_and_crc(raw: bytes, expected: bytes | None) -> Iterator[ChunkF
         if length is None:
             continue
         end = body + length + 4
-        edits = rewrite(raw[:body], length.to_bytes(4) + name, "length", Evidence.CERTAIN)
-        if end < len(raw):
-            edits += (_delete(end, len(raw) - end),)
-        yield ChunkFix(name, raw[body : end - 4], edits, 2)
+        before = body - 8 if body - 8 >= _OVERHEAD else 0
+        start = length.to_bytes(4) + name
+        edits = tuple(
+            replace(edit, offset=edit.offset + before)
+            for edit in rewrite(raw[before:body], start, "length", Evidence.CERTAIN)
+        )
+        behind = len(raw) - end
+        if 0 < behind < _OVERHEAD:
+            edits += (_delete(end, behind),)
+            behind = 0
+        chance = accidental_fits(length, 0, 1)
+        yield ChunkFix(name, raw[body : end - 4], edits, 2, chance, before, behind)
 
 
 def _solutions(
@@ -118,8 +162,14 @@ def _solutions(
 
     def fix(frame: Frame, content: bytes, *more: Edit) -> ChunkFix:
         pieces = frame.pieces + len(more)
+        behind = 0
+        if more and more[-1].length >= _OVERHEAD and sum(_span(more[-1])) == len(raw):
+            behind = more[-1].length
+            more = more[:-1]
         edits = tuple(sorted((*frame.edits, *more), key=lambda edit: edit.offset))
-        return ChunkFix(frame.name, content, edits, pieces)
+        surplus = len(raw) - _OVERHEAD - len(content)
+        chance = accidental_fits(len(content), surplus, pieces)
+        return ChunkFix(frame.name, content, edits, pieces, chance, frame.before, behind)
 
     def cut(frame: Frame, end: int, crc: int, pieces: int) -> Iterator[tuple[bytes, list[Edit]]]:
         body = raw[frame.body : end]

@@ -274,3 +274,41 @@ def test_many_pieces_behind_other_chunks():
     second = regions[1]
     places = [(second.offset + at, random.Random(at).randbytes(9)) for at in (900, 4000, 7000)]
     assert_exact(insert(original, *places, (regions[0].offset + 70, JUNK)), original)
+
+
+def test_picture_data_after_iend_or_twice_is_not_in_order():
+    """Everything else about these files is right, so only the order can tell."""
+    text = chunk(b"tEXt", b"a\0b")
+    one = ONE_IDAT[:-12]
+    r = region(ONE_IDAT, "IDAT #1")
+    content = ONE_IDAT[r.offset + 8 : r.offset + r.length - 4]
+    split = chunk(b"IDAT", content[:500]) + text + chunk(b"IDAT", content[500:])
+    assert verify(one + text + ONE_IDAT[-12:])[0] is Outcome.VERIFIED
+    assert verify(ONE_IDAT[: r.offset] + split + ONE_IDAT[-12:])[0] is not Outcome.VERIFIED
+
+
+def test_a_picture_pillow_cannot_open_is_not_verified(monkeypatch):
+    def refuse(*_, **__):
+        raise OSError("broken")
+
+    assert verify(png())[0] is Outcome.VERIFIED
+    monkeypatch.setattr("needfix.formats.png_repair.Image.open", refuse)
+    assert verify(png())[0] is Outcome.PARTIAL
+
+
+@pytest.mark.parametrize("kind", ["many-empty-chunks", "bomb", "fake-headers", "split-names"])
+def test_hostile_files_respect_the_time_limit(kind):
+    ihdr = png()[:33]
+    if kind == "many-empty-chunks":
+        data = ihdr + chunk(b"IDAT", b"") * 60_000 + png()[33:]
+    elif kind == "bomb":
+        packer = zlib.compressobj(9)
+        packed = b"".join(packer.compress(bytes(10**7)) for _ in range(300)) + packer.flush()
+        data = ihdr[:16] + bytes(17) + chunk(b"IDAT", packed) + chunk(b"IEND", b"")
+    elif kind == "fake-headers":
+        data = ihdr + b"\0\x0f\0\0IDAT" * 150_000 + png()[33:]
+    else:
+        data = ihdr + b"\0\0\0\x01I.END" * 120_000 + png()[33:]
+    start = time.monotonic()
+    repair(data, seconds=3)
+    assert time.monotonic() - start < 9

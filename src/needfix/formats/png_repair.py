@@ -1,7 +1,6 @@
 """Repair a whole PNG file and prove the result."""
 
 import io
-import re
 import time
 import warnings
 import zlib
@@ -18,28 +17,25 @@ from needfix.edits import Edit, EditKind, Evidence, apply_edits, rewrite
 from needfix.files import NeedFixError
 from needfix.formats.base import Outcome, Region, RepairResult
 from needfix.formats.png import SIGNATURE, analyze
-from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames
+from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames, may_hold_chunk
 from needfix.formats.png_many import ManyPieces, near_to_far
 from needfix.formats.png_picture import Layout
-from needfix.formats.png_stream import PIXEL_FORMATS, Header, StreamCheck, has_a_row
+from needfix.formats.png_stream import MAX_PIXELS, PIXEL_FORMATS, Header, StreamCheck, has_a_row
 from needfix.identify import SIGNATURES, FileType, match_signature
 
-MAX_PIXELS = 100_000_000
 _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _LONG_HEAD = 256
 _SMALLEST_HEADER = 17  # the content and the CRC
 _MAX_HEADERS = 20
+_OVERHEAD = 12  # length, name and CRC of a chunk
+_LONGEST_SPLIT = 64
+_MAX_CHANCE = 1e-4
+"""With more accidental solutions to expect than this, a right CRC is no proof."""
 _EXACT_SHARE = 10
 """The search for few pieces gets this part of the time when there may be many."""
 _MIN_STEP = 4096
 _FEWEST_FOR_MANY = 3
 _MAX_STREAMS = 64
-_SPLIT_NAME = re.compile(
-    b"|".join(
-        name[:cut] + b".{1,64}?" + name[cut:] for name in (b"IDAT", b"IEND") for cut in (1, 2, 3)
-    ),
-    re.DOTALL,
-)
 
 
 # --- signature ---------------------------------------------------------------
@@ -144,18 +140,20 @@ def verify(data: bytes) -> tuple[Outcome, int, int]:
 # --- header ------------------------------------------------------------------
 
 
-def _header_fix(frame_edits: tuple[Edit, ...], body: int, old: bytes, new: bytes) -> ChunkFix:
+def _header_fix(frame: Frame, old: bytes, new: bytes) -> ChunkFix:
     """Replace the bytes that differ between two contents of the header."""
-    edits = list(frame_edits)
+    edits = list(frame.edits)
     start = 0
     while start < len(old):
         end = start
         while end < len(old) and old[end] != new[end]:
             end += 1
         if end > start:
-            edits.append(Edit.replace(body + start, new[start:end], "header", Evidence.CERTAIN))
+            edits.append(
+                Edit.replace(frame.body + start, new[start:end], "header", Evidence.CERTAIN)
+            )
         start = end + 1
-    return ChunkFix(b"IHDR", new, tuple(edits), len(edits))
+    return ChunkFix(b"IHDR", new, tuple(edits), len(edits), before=frame.before)
 
 
 def _changed_bytes(content: bytes, crc: int) -> Iterator[bytes]:
@@ -216,7 +214,7 @@ class _HeaderSearch:
         for new in _changed_bytes(old, self._crc):
             header = Header.parse(new)
             if header and header.width * header.height <= MAX_PIXELS:
-                yield _header_fix(frame.edits, frame.body, old, new)
+                yield _header_fix(frame, old, new)
 
     def by_size(self, total: int) -> Iterator[ChunkFix]:
         """Use the size of the unpacked picture data, which has a checksum of its own."""
@@ -233,12 +231,12 @@ class _HeaderSearch:
                     continue
                 new = width.to_bytes(4) + height.to_bytes(4) + tail
                 if zlib.crc32(b"IHDR" + new) == self._crc:
-                    yield _header_fix(frame.edits, frame.body, old, new)
+                    yield _header_fix(frame, old, new)
         intact = Header.parse(old)
         if intact and intact.total == total:
             right = zlib.crc32(b"IHDR" + old).to_bytes(4)
             crc = Edit.replace(len(self._raw) - 4, right, "crc", Evidence.PROBABLE)
-            yield ChunkFix(b"IHDR", old, (*frame.edits, crc), frame.pieces)
+            yield ChunkFix(b"IHDR", old, (*frame.edits, crc), frame.pieces, before=frame.before)
 
 
 # --- picture data ------------------------------------------------------------
@@ -263,7 +261,8 @@ def _picture_fixes(raw: bytes, reach: int | None, deadline: float) -> Iterator[C
         if len(content) == frame.length:
             right = zlib.crc32(b"IDAT" + content).to_bytes(4)
             crc = Edit.replace(len(raw) - 4, right, "crc", Evidence.PROBABLE)
-            yield ChunkFix(b"IDAT", content, (*frame.edits, crc), frame.pieces)
+            edits = (*frame.edits, crc)
+            yield ChunkFix(b"IDAT", content, edits, frame.pieces, 1.0, frame.before)
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +343,8 @@ class _Attempt:
                     for offset, length in deletions
                 )
                 pieces = frame.pieces + len(deletions)
-                yield ChunkFix(b"IDAT", content, (*frame.edits, *cuts), pieces), after
+                edits = (*frame.edits, *cuts)
+                yield ChunkFix(b"IDAT", content, edits, pieces, 1.0, frame.before), after
         if search.best:
             self._unit.deletions = search.best.deletions
 
@@ -384,13 +384,13 @@ class _Attempt:
 
 
 def _units(parts: Iterable[_Part]) -> list[_Unit]:
-    units: list[_Unit] = []
+    groups: list[tuple[bool, list[_Part]]] = []
     for part in parts:
-        if part.region.healthy and units and units[-1].healthy:
-            units[-1] = _Unit([*units[-1].parts, part], True)
+        if part.region.healthy and groups and groups[-1][0]:
+            groups[-1][1].append(part)
         else:
-            units.append(_Unit([part], part.region.healthy))
-    return units
+            groups.append((part.region.healthy, [part]))
+    return [_Unit(group, healthy) for healthy, group in groups]
 
 
 def _share(deadline: float, count: int) -> float:
@@ -414,7 +414,7 @@ def _solve_picture(
         share = _share(settings.deadline, len(units) - len(chosen))
         return units[len(chosen)].follow(stream, front, replace(settings, deadline=share))
 
-    options = [follow(StreamCheck(settings.header))] if units else []
+    options = [follow(StreamCheck(settings.header, settings.deadline))] if units else []
     while options:
         found = next(options[-1], None) if time.monotonic() < settings.deadline else None
         if found is None:
@@ -493,26 +493,45 @@ def _split_off_header(data: bytes, end: int, regions: list[Region]) -> tuple[int
     return start, [header, *regions]
 
 
-def _hidden_start(raw: bytes) -> int | None:
-    """Find a chunk with a split name at the end of a damaged one."""
-    for match in _SPLIT_NAME.finditer(raw, 12):
-        start = match.start() - 4
-        name = b"IDAT" if match[0].endswith((b"DAT", b"AT", b"T")) else b"IEND"
-        length = int.from_bytes(raw[start : start + 4])
-        end = match.end() + length + 4
-        if end > len(raw) or (name == b"IDAT" and end != len(raw)):
-            continue
-        crc = zlib.crc32(raw[match.end() : end - 4], zlib.crc32(name))
-        if crc == int.from_bytes(raw[end - 4 : end]):
+def _is_split(raw: bytes, start: int, extra: int, name: bytes) -> bool:
+    """Whether a chunk starts here whose name has `extra` bytes of junk inside."""
+    for kept in (1, 2, 3):
+        place = start + 4 + kept
+        if raw[start + 4 : place] + raw[place + extra : start + 8 + extra] == name:
+            length = int.from_bytes(raw[start : start + 4])
+            body = start + 8 + extra
+            stored = int.from_bytes(raw[body + length : body + length + 4])
+            return zlib.crc32(raw[body : body + length], zlib.crc32(name)) == stored
+    return False
+
+
+def _hidden_start(raw: bytes, deadline: float) -> int | None:
+    """Find a picture chunk or the last chunk with a split name behind a damaged chunk."""
+    start = raw.find(0, _OVERHEAD)
+    while 0 <= start < len(raw) - _OVERHEAD:
+        # The length tells how much junk there is if the chunk reaches to the end.
+        extra = len(raw) - start - _OVERHEAD - int.from_bytes(raw[start : start + 4])
+        if 1 <= extra <= _LONGEST_SPLIT and _is_split(raw, start, extra, b"IDAT"):
             return start
+        start = raw.find(0, start + 1)
+        if not start % 256 and time.monotonic() > deadline:
+            return None
+    end = raw.find(_IEND[8:], 2 * _OVERHEAD)
+    while end >= 0 and time.monotonic() < deadline:
+        for extra in range(1, min(_LONGEST_SPLIT, end - _OVERHEAD - 8) + 1):
+            start = end - 8 - extra
+            if raw.startswith(_IEND[:4], start) and _is_split(raw, start, extra, b"IEND"):
+                return start
+        end = raw.find(_IEND[8:], end + 1)
     return None
 
 
-def _split_off_hidden(data: bytes, regions: Iterable[Region]) -> Iterator[Region]:
+def _split_off_hidden(data: bytes, regions: Iterable[Region], deadline: float) -> Iterator[Region]:
     for region in regions:
         found = []
         while not region.healthy and region.label != "trailing":
-            start = _hidden_start(data[region.offset : region.offset + region.length])
+            raw = data[region.offset : region.offset + region.length]
+            start = _hidden_start(raw, deadline)
             if start is None:
                 break
             length = region.length - start
@@ -522,18 +541,19 @@ def _split_off_hidden(data: bytes, regions: Iterable[Region]) -> Iterator[Region
         yield from reversed(found)
 
 
-def _parts(data: bytes) -> tuple[int, list[_Part]]:
+def _parts(data: bytes, deadline: float) -> tuple[int, list[_Part]]:
     """The end of the signature and the chunks behind it."""
     head, *regions = analyze(data).regions
     end = head.length
     if all(region.label != "IHDR" for region in regions):
         end, regions = _split_off_header(data, end, regions)
-    regions = list(_split_off_hidden(data, regions))
+    regions = list(_split_off_hidden(data, regions, deadline))
+    has_header = any(region.label == "IHDR" for region in regions)
     parts = []
     for index, region in enumerate(regions):
         label = region.label.split()[0]
         expected = None if label == "unknown" else label.encode()
-        if index == 0 and label == "unknown":
+        if index == 0 and label == "unknown" and not has_header:
             expected = b"IHDR"
         raw = data[region.offset : region.offset + region.length]
         parts.append(_Part(region, raw, expected))
@@ -570,11 +590,12 @@ class _Repair:
         self.header: _Part | None = None
         self.picture: list[_Part] = []
         self.has_end = False
+        self.solved_picture = False
 
     def run(self) -> RepairResult:
-        end, parts = _parts(self.data)
+        end, parts = _parts(self.data, _share(self.deadline, 10))
         self.edits += signature_edits(self.data[:end])
-        for index, part in enumerate(parts):
+        for part in parts:
             if part.expected == b"IHDR" and self.header is None:
                 self.header = part
             elif part.expected == b"IDAT":
@@ -582,14 +603,13 @@ class _Repair:
             elif part.expected == b"trailing":
                 self._delete(part, "trailing", Evidence.CERTAIN)
             else:
-                self._other(part, last=index == len(parts) - 1)
+                self._other(part)
         if self.header is None or not self.picture:
             return RepairResult(Outcome.FAILED, self.data, (), tuple(self._damaged(parts)), 0, 0)
-        needs_proof = any(edit.evidence is Evidence.PROBABLE for edit in self.edits)
-        needs_proof |= self._header_and_picture(self.header)
+        self._header_and_picture(self.header)
         if not self.has_end:
             self.edits.append(Edit.insert(len(self.data), _IEND, "iend", Evidence.CERTAIN))
-        return self._result(needs_proof)
+        return self._result()
 
     @staticmethod
     def _damaged(parts: list[_Part]) -> list[Region]:
@@ -599,43 +619,72 @@ class _Repair:
         region = part.region
         self.edits.append(Edit.delete(region.offset, region.length, reason, evidence))
 
-    def _other(self, part: _Part, last: bool) -> None:
+    def _other(self, part: _Part) -> None:
         """Repair a chunk that is neither the header nor picture data."""
         self.has_end |= part.expected == b"IEND"
         if part.region.healthy:
             return
-        offset = part.region.offset
+        last = part.region.offset + part.region.length == len(self.data)
         fixes = list(islice(fix_chunk(part.raw, part.expected, _share(self.deadline, 10)), 2))
-        if fixes and fixes[0].name == b"IDAT":
-            self.picture.append(replace(part, expected=b"IDAT"))
-        elif fixes:
-            self.has_end |= fixes[0].name == b"IEND"
-            unsure = len(fixes) == 2 and fixes[0].pieces == fixes[1].pieces
-            self.edits += _moved(fixes[0].edits, offset, probable=unsure)
-        elif part.expected is None and last and not self.has_end:
+        name = fixes[0].name if fixes else part.expected
+        if name == b"IEND" or (name is None and last and not self.has_end):
             self.has_end = True
-            self.edits += _moved(next(fix_chunk(part.raw, b"IEND", 0)).edits, offset)
-        elif part.expected is not None and part.expected[:1].isupper():
-            self._keep_damaged(part, part.expected)
+            end = next(fix_chunk(part.raw, b"IEND", 0))
+            self.edits += _moved(end.edits, part.region.offset)
+        elif name == b"IDAT":
+            self._late_picture(part)
+        elif fixes:
+            two = len(fixes) == 2 and fixes[0].pieces == fixes[1].pieces
+            unsure = two or fixes[0].chance > _MAX_CHANCE
+            self.edits += _moved(fixes[0].edits, part.region.offset, probable=unsure)
+            self._around(part, fixes[0])
+        elif name is not None and name[:1].isupper():
+            self._keep_damaged(part, name)
+        elif name is None and not may_hold_chunk(part.raw):
+            self._delete(part, "junk", Evidence.CERTAIN)
         else:
             # Pictures open without such a chunk, but not with a damaged one.
             self._delete(part, "damaged-chunk", Evidence.PROBABLE)
-            if part.expected is None:
+            if name is None:
                 self.unsolved.append(part.region)
 
+    def _late_picture(self, part: _Part) -> None:
+        """Picture data with a damaged name."""
+        if self.solved_picture:  # too late, the picture was put together without it
+            self._delete(part, "damaged-chunk", Evidence.PROBABLE)
+            self.unsolved.append(part.region)
+        else:
+            self.picture.append(replace(part, expected=b"IDAT"))
+
+    def _around(self, part: _Part, fix: ChunkFix) -> None:
+        """Bytes around a repaired chunk may be the remains of another one."""
+        size = len(part.raw)
+        for start, length in ((0, fix.before), (size - fix.behind, fix.behind)):
+            if length:
+                region = Region("unknown", part.region.offset + start, length, False, None)
+                self._other(_Part(region, part.raw[start : start + length], None))
+
     def _keep_damaged(self, part: _Part, name: bytes) -> None:
+        """Give a chunk that cannot be solved its stated size, so that the others are found."""
         self.unsolved.append(part.region)
         frame = next(frames(part.raw, name), None)
-        if frame and len(part.raw) - 4 - frame.body == frame.length:
-            right = zlib.crc32(name + part.raw[frame.body : -4]).to_bytes(4)
-            crc = Edit.replace(len(part.raw) - 4, right, "crc", Evidence.PROBABLE)
-            self.edits += _moved((*frame.edits, crc), part.region.offset)
+        if frame is None:
+            self._delete(part, "damaged-chunk", Evidence.PROBABLE)
+            return
+        end = frame.body + frame.length
+        content = part.raw[frame.body : end]
+        edits = list(frame.edits)
+        if frame.before:
+            edits.append(Edit.delete(0, frame.before, "junk", Evidence.PROBABLE))
+        if end < len(part.raw) - 4:
+            surplus = len(part.raw) - 4 - end
+            edits.append(Edit.delete(end, surplus, "junk", Evidence.PROBABLE))
+        right = zlib.crc32(name + content).to_bytes(4)
+        edits.append(Edit.replace(len(part.raw) - 4, right, "crc", Evidence.PROBABLE))
+        self.edits += _moved(edits, part.region.offset)
 
-    def _header_and_picture(self, part: _Part) -> bool:
-        """Repair the header and the picture data, which confirm each other.
-
-        Returns whether the header is only probably right.
-        """
+    def _header_and_picture(self, part: _Part) -> None:
+        """Repair the header and the picture data, which confirm each other."""
         units = _units(self.picture)
         search = _HeaderSearch(part.raw, _share(self.deadline, 10))
         fix, choice, proven = None, [], False
@@ -660,14 +709,18 @@ class _Repair:
                 proven = stream is not None
             elif fix is None:
                 choice = found
+        self.solved_picture = True
+        header = Header.parse(fix.content) if fix else None
+        self._apply_picture(units, choice, proven, header)
         if fix is None:
             self.unsolved.append(part.region)
         else:
             self.edits += _moved(fix.edits, part.region.offset)
-        self._apply_picture(units, choice, proven)
-        return fix is not None and any(e.evidence is Evidence.PROBABLE for e in fix.edits)
+            self._around(part, fix)
 
-    def _apply_picture(self, units: list[_Unit], choice: list[ChunkFix], proven: bool) -> None:
+    def _apply_picture(
+        self, units: list[_Unit], choice: list[ChunkFix], proven: bool, header: Header | None
+    ) -> None:
         for index, unit in enumerate(units):
             if unit.healthy:
                 continue
@@ -678,20 +731,43 @@ class _Repair:
                 fix = next(fix_chunk(part.raw, b"IDAT", share), None)
             if fix is None:
                 self.unsolved.append(part.region)
-                self.edits += _moved(_salvage(part.raw, unit.deletions), part.region.offset)
+                front = b"".join(chosen.content for chosen in choice[:index])
+                self.edits += _moved(self._salvaged(unit, header, front), part.region.offset)
                 continue
-            edits = _moved(fix.edits, part.region.offset, probable=not proven and fix.pieces > 1)
+            unsure = not proven and fix.chance > _MAX_CHANCE
+            edits = _moved(fix.edits, part.region.offset, probable=unsure)
             if proven:
                 edits = [replace(edit, evidence=Evidence.CERTAIN) for edit in edits]
             elif any(edit.reason == "crc" for edit in edits):
                 self.unsolved.append(part.region)
             self.edits += edits
+            self._around(part, fix)
 
-    def _result(self, needs_proof: bool) -> RepairResult:
+    @staticmethod
+    def _salvaged(unit: _Unit, header: Header | None, front: bytes) -> tuple[Edit, ...]:
+        """Use the deletions that seemed right only if more can be unpacked with them."""
+        raw = unit.parts[0].raw
+        plain, better = _salvage(raw, ()), _salvage(raw, unit.deletions)
+
+        def unpacked(edits: tuple[Edit, ...]) -> int:
+            stream = StreamCheck(header)
+            stream.feed(front)
+            content = apply_edits(raw, edits)[8:-4]
+            for start in range(0, len(content), _MIN_STEP // 64):
+                if not stream.feed(content[start : start + _MIN_STEP // 64]):
+                    break
+            return stream.size
+
+        if not unit.deletions or unpacked(better) < unpacked(plain):
+            return plain
+        return better
+
+    def _result(self) -> RepairResult:
         edits = _merged(self.edits)
         repaired = apply_edits(self.data, edits)
         outcome, passed, total = verify(repaired)
-        if outcome is Outcome.VERIFIED and (needs_proof or self.unsolved):
+        unsure = any(edit.evidence is not Evidence.CERTAIN for edit in edits)
+        if outcome is Outcome.VERIFIED and (unsure or self.unsolved):
             outcome = Outcome.OPENS
         unsolved = tuple(sorted(self.unsolved, key=lambda region: region.offset))
         return RepairResult(outcome, repaired, edits, unsolved, passed, total)

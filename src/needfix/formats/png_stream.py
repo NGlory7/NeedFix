@@ -1,6 +1,8 @@
 """The picture inside a PNG: its header and the compressed rows."""
 
+import math
 import struct
+import time
 import zlib
 from dataclasses import dataclass
 from functools import cached_property
@@ -19,6 +21,8 @@ _ADAM7 = (
 _OUTPUT_STEP = 256 * 1024
 _INPUT_STEP = 256
 _MAX_FILTER = 4
+MAX_PIXELS = 100_000_000
+_MAX_SIZE = 9 * MAX_PIXELS  # 8 bytes for each pixel, and the filter bytes
 
 PIXEL_FORMATS = tuple((depth, colour) for colour, depths in _DEPTHS.items() for depth in depths)
 """Every allowed pair of bit depth and colour type."""
@@ -81,17 +85,19 @@ class Header:
 class StreamCheck:
     """Unpack picture data piece by piece without keeping it.
 
-    Without a header only the compression itself is checked.
+    Without a header only the compression itself is checked. Behind the deadline, or when
+    there is more data than any allowed picture needs, nothing fits any more.
     """
 
-    def __init__(self, header: Header | None) -> None:
+    def __init__(self, header: Header | None, deadline: float = math.inf) -> None:
         self._header = header
+        self._deadline = deadline
         self._decoder = zlib.decompressobj()
         self.size = 0
         """Number of unpacked bytes so far."""
 
     def copy(self) -> "StreamCheck":
-        twin = StreamCheck(self._header)
+        twin = StreamCheck(self._header, self._deadline)
         twin._decoder = self._decoder.copy()
         twin.size = self.size
         return twin
@@ -113,7 +119,7 @@ class StreamCheck:
                 rows = self._decoder.decompress(data, _OUTPUT_STEP)
             except zlib.error:
                 return False
-            if not self._accept(rows):
+            if not self._accept(rows) or time.monotonic() > self._deadline:
                 return False
             data = self._decoder.unconsumed_tail
             if not data and len(rows) < _OUTPUT_STEP:
@@ -139,7 +145,7 @@ class StreamCheck:
     def _accept(self, rows: bytes) -> bool:
         begin, self.size = self.size, self.size + len(rows)
         if self._header is None:
-            return True
+            return self.size <= _MAX_SIZE
         for start, stride, count in self._header.passes:
             first = max(begin, start)
             first += (start - first) % stride

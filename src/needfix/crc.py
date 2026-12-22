@@ -53,6 +53,12 @@ def _down(state: int) -> int:
     return (state ^ _TABLE[index]) << 8 & _ONES | index
 
 
+def accidental_fits(size: int, surplus: int, pieces: int) -> float:
+    """How many wrong solutions to expect that have the right CRC nevertheless."""
+    ways = (1.0, size + 1.0, size * size / 2 * max(1, surplus - 1))
+    return ways[min(pieces, 2)] / 2**32
+
+
 def remove(data: bytes, deletions: Deletions) -> bytes:
     """Return the data without the given stretches."""
     parts = []
