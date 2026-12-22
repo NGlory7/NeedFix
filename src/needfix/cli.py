@@ -18,6 +18,7 @@ from needfix.files import NeedFixError, check_output, read_input, write_output
 from needfix.formats import REPAIRABLE, Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
+from needfix.session import DEFAULT_BUDGET, Session, is_supported
 from needfix.workers import DEFAULT_JOBS
 
 EXIT_OK = 0
@@ -153,6 +154,35 @@ def _repair(args: argparse.Namespace) -> int:
     return _REPAIR_EXIT_CODES[result.outcome]
 
 
+def _ui(args: argparse.Namespace) -> int:
+    source: Path = args.file
+    _check_budget(args.budget)
+    _check_jobs(args.jobs)
+    data = read_input(source)
+    output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
+    # Whether another file may be overwritten is asked on the page.
+    check_output(output, source=source, force=True)
+    identification = identify(data)
+    if identification.best is None:
+        print(messages.identification(identification))
+        return EXIT_UNRECOGNISED
+    if not is_supported(identification.best.type):
+        raise NeedFixError(messages.cannot_repair(identification.best.type))
+    try:
+        from needfix.ui.app import serve
+    except ImportError as error:
+        raise NeedFixError(messages.UI_NOT_INSTALLED) from error
+
+    def save(content: bytes, force: bool) -> Path:
+        if output.exists() and not force:
+            raise FileExistsError(output)
+        write_output(output, content, source=source, force=force)
+        return output.resolve()
+
+    serve(Session(data, args.budget, args.jobs), save, source.name, not args.no_browser)
+    return EXIT_OK
+
+
 def _json_bytes(value: object) -> bytes:
     text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
     # File names may hold characters UTF-8 cannot express; JSON can escape those.
@@ -188,6 +218,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "--jobs", type=int, default=DEFAULT_JOBS, metavar="N", help=messages.JOBS_HELP
     )
     command.set_defaults(run=_repair)
+
+    command = commands.add_parser("ui", help=messages.UI_HELP)
+    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
+    command.add_argument("-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_HELP)
+    command.add_argument(
+        "--budget",
+        type=float,
+        default=DEFAULT_BUDGET,
+        metavar="SANİYE",
+        help=messages.UI_BUDGET_HELP,
+    )
+    command.add_argument(
+        "--jobs", type=int, default=DEFAULT_JOBS, metavar="N", help=messages.JOBS_HELP
+    )
+    command.add_argument("--no-browser", action="store_true", help=messages.NO_BROWSER_HELP)
+    command.set_defaults(run=_ui)
 
     command = commands.add_parser("corrupt", help=messages.CORRUPT_HELP)
     command.add_argument("file", type=Path, metavar="DOSYA", help=messages.HEALTHY_FILE_HELP)

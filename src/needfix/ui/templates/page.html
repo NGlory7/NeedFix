@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeedFix</title>
+<link rel="stylesheet" href="/static/page.css">
+<script src="/static/page.js" defer></script>
+</head>
+<body data-no-key="{{ texts.no_key }}" data-lost="{{ texts.lost }}">
+<div class="note" id="note" role="alert" hidden></div>
+<header class="top">
+  <h1 class="file"><span id="name"></span> <small id="kind"></small></h1>
+  <div class="left-over"><p id="left"></p><div class="gauge" aria-hidden="true"><i id="gauge"></i></div></div>
+  <div class="actions">
+    <button type="button" class="plain" id="undo">{{ texts.undo }}</button>
+    <button type="button" class="solid" id="save"></button>
+  </div>
+</header>
+<main class="desk">
+  <section aria-label="{{ texts.picture }}">
+    <div class="frame" id="frame">
+      <div class="paper" id="paper"><img id="picture" alt="" hidden></div>
+      <div class="fault" id="fault" hidden></div>
+      <div class="aim" id="aim" hidden></div>
+    </div>
+    <p class="caption" id="caption" role="status"></p>
+  </section>
+  <section class="ask-panel" id="panel" aria-live="polite"></section>
+</main>
+<section class="bytes" aria-label="{{ texts.bytes }}">
+  <header>
+    <h2 id="hexTitle"></h2>
+    <div class="step" id="startStep">
+      <label for="start">{{ texts.start }}</label>
+      <button type="button" id="startDown" aria-label="{{ texts.start_down }}">−</button>
+      <input id="start" size="10" autocomplete="off" spellcheck="false">
+      <button type="button" id="startUp" aria-label="{{ texts.start_up }}">+</button>
+    </div>
+    <div class="step" id="lengthStep">
+      <span>{{ texts.length }}</span>
+      <button type="button" id="lengthDown" aria-label="{{ texts.length_down }}">−</button>
+      <output id="length"></output>
+      <button type="button" id="lengthUp" aria-label="{{ texts.length_up }}">+</button>
+    </div>
+    <button type="button" class="plain" id="putBack" hidden>{{ texts.put_back }}</button>
+    <div class="step turn">
+      <button type="button" class="plain" id="earlier">{{ texts.earlier }}</button>
+      <button type="button" class="plain" id="later">{{ texts.later }}</button>
+    </div>
+  </header>
+  <div class="hex" id="hex"></div>
+</section>
+</body>
+</html>

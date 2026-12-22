@@ -1,0 +1,287 @@
+import _thread
+import json
+import multiprocessing
+import re
+import sys
+import threading
+import time
+import urllib.request
+from importlib import resources
+
+import pytest
+from images import photo, png, png_of_kind
+
+from needfix import messages
+from needfix.cli import main
+from needfix.session import Phase, Session
+
+flask = pytest.importorskip("flask")
+
+from needfix.ui.app import create_app  # noqa: E402
+
+TOKEN = "t" * 43
+KEY = {"X-NeedFix-Token": TOKEN}
+GETS = ["/api/start", "/api/view", "/api/bytes?start=0&count=16", "/api/picture"]
+POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/undo", "/api/save"]
+
+
+def damaged(original, offsets=(600, 1000, 1400, 1800, 2200)):
+    junk = []
+    for index, offset in enumerate(offsets):
+        junk.append((offset + 9 * index, 9))
+    data = original
+    for offset, length in junk:
+        data = data[:offset] + bytes(range(100, 100 + length)) + data[offset:]
+    return data, junk
+
+
+class Screen:
+    """What a browser would do."""
+
+    def __init__(self, data, tmp_path, budget=0.1):
+        self.output = tmp_path / "a.fixed.png"
+        self.session = Session(data, budget, 1)
+        self.session.start()
+
+        def save(content, force):
+            if self.output.exists() and not force:
+                raise FileExistsError
+            self.output.write_bytes(content)
+            return self.output
+
+        self.app = create_app(self.session, TOKEN, save, "a.bin")
+        self.client = self.app.test_client()
+
+    def get(self, path, **options):
+        return self.client.get(path, headers=KEY, base_url="http://127.0.0.1:5000", **options)
+
+    def post(self, path, **body):
+        return self.client.post(path, json=body, headers=KEY, base_url="http://127.0.0.1:5000")
+
+    def view(self):
+        view = self.get("/api/view").get_json()
+        while view["phase"] == Phase.WORKING:
+            view = self.get(f"/api/view?after={view['version']}").get_json()
+        return view
+
+
+@pytest.fixture
+def screen(tmp_path):
+    data, junk = damaged(png_of_kind("sixteen-bit"))
+    screen = Screen(data, tmp_path)
+    screen.data, screen.junk = data, junk
+    yield screen
+    screen.session.close()
+
+
+def test_requests_without_the_token_are_refused(screen):
+    for headers in ({}, {"X-NeedFix-Token": "wrong"}, {"X-NeedFix-Token": "ü"}):
+        for path in GETS:
+            assert screen.client.get(path, headers=headers).status_code == 403
+        for path in POSTS:
+            assert screen.client.post(path, json={}, headers=headers).status_code == 403
+    assert screen.client.get(f"/api/view?token={TOKEN}").status_code == 403
+
+
+def test_other_host_names_are_refused(screen):
+    for host in ("evil.example", "evil.example:5000", "127.0.0.1.evil.example", "192.168.1.5"):
+        for path in ("/", "/static/page.js", "/api/view"):
+            answer = screen.client.get(path, headers=KEY, base_url=f"http://{host}")
+            assert answer.status_code == 403
+    assert screen.client.get("/", base_url="http://localhost:5000").status_code == 200
+
+
+def test_posts_need_json(screen):
+    base = "http://127.0.0.1:5000"
+    for path in POSTS:
+        form = screen.client.post(path, data={"version": 1}, headers=KEY, base_url=base)
+        assert form.status_code == 415
+        broken = screen.client.post(
+            path, data="{", headers=KEY, base_url=base, content_type="application/json"
+        )
+        assert broken.status_code == 400
+
+
+def test_a_whole_repair(screen):
+    start = screen.get("/api/start").get_json()
+    assert start["name"] == "a.bin" and start["length"] == len(screen.data)
+    assert start["texts"]["save"] and start["kind"] == "PNG"
+    view = screen.view()
+    assert view["phase"] == "stuck" and not view["can_guess"]
+    for offset, length in screen.junk:
+        if view["phase"] == "solved":
+            break
+        answer = screen.post("/api/cut", version=view["version"], offset=offset, length=length)
+        assert answer.status_code == 200 and answer.get_json()["version"] > view["version"]
+        view = screen.view()
+    assert view["phase"] == "solved" and view["outcome"] == "verified"
+    saved = screen.post("/api/save", force=False).get_json()
+    assert saved["path"] == str(screen.output)
+    assert screen.output.read_bytes() == png_of_kind("sixteen-bit")
+
+
+def test_undo_and_put_back(screen):
+    first = screen.view()
+    offset, length = screen.junk[0]
+    screen.post("/api/cut", version=first["version"], offset=offset, length=length)
+    view = screen.view()
+    screen.post("/api/put-back", version=view["version"], index=0)
+    view = screen.view()
+    assert view["cuts"] == [] and view["can_undo"]
+    screen.post("/api/undo", version=view["version"])
+    assert len(screen.view()["cuts"]) == 1
+
+
+def test_stale_and_bad_requests(screen):
+    view = screen.view()
+    offset, length = screen.junk[0]
+    assert screen.post("/api/cut", version=view["version"], offset=offset, length=length).is_json
+    screen.view()
+    stale = screen.post("/api/cut", version=view["version"], offset=offset, length=length)
+    assert stale.status_code == 409 and stale.get_json()["reason"] == "stale"
+    version = screen.view()["version"]
+    for path, body in [
+        ("/api/cut", {}),
+        ("/api/cut", {"version": version, "offset": "5", "length": 2}),
+        ("/api/cut", {"version": version, "offset": True, "length": 2}),
+        ("/api/cut", {"version": version, "offset": 0, "length": 2}),
+        ("/api/cut", {"version": version, "offset": 10**30, "length": 2}),
+        ("/api/look", {"version": version, "row": 3}),
+        ("/api/put-back", {"version": version, "index": 99}),
+        ("/api/save", {"force": "yes"}),
+        ("/api/save", []),
+    ]:
+        answer = screen.client.post(path, json=body, headers=KEY, base_url="http://127.0.0.1:5000")
+        assert answer.status_code == 400 and "Traceback" not in answer.text
+        assert answer.get_json()["error"]
+    for path in ("/api/bytes?start=-1&count=5", "/api/bytes?start=0&count=5000", "/api/bytes"):
+        assert screen.get(path).status_code == 400
+    for path in ("/api/picture?offset=1", "/api/picture?rows=x", "/api/view?after=x"):
+        assert screen.get(path).status_code == 400
+    assert screen.get("/api/nothing").status_code == 404
+
+
+def test_unexpected_errors_reveal_nothing(screen, monkeypatch):
+    def fail(*args, **options):
+        raise RuntimeError("secret detail")
+
+    screen.view()
+    monkeypatch.setattr(screen.session, "picture", fail)
+    answer = screen.get("/api/picture")
+    assert answer.status_code == 500 and "secret" not in answer.text and answer.is_json
+
+
+def test_bytes_and_pictures(screen):
+    screen.view()
+    answer = screen.get("/api/bytes?start=8&count=25")
+    assert answer.data == screen.data[8:33]
+    assert screen.get(f"/api/bytes?start={len(screen.data) - 3}&count=100").data == screen.data[-3:]
+    offset, length = screen.junk[0]
+    for query in ("", f"?offset={offset}&length={length}&top=5&rows=20&width=50"):
+        picture = screen.get("/api/picture" + query)
+        assert picture.mimetype == "image/png" and picture.data.startswith(b"\x89PNG")
+
+
+def test_existing_file_is_not_overwritten_silently(screen):
+    screen.view()
+    screen.output.write_bytes(b"mine")
+    refused = screen.post("/api/save", force=False)
+    assert refused.status_code == 409 and refused.get_json()["reason"] == "exists"
+    assert screen.output.read_bytes() == b"mine"
+    assert screen.post("/api/save", force=True).status_code == 200
+    assert screen.output.read_bytes() != b"mine"
+
+
+def test_security_headers(screen):
+    for path in ("/", "/static/page.js", "/api/view", "/api/nothing"):
+        headers = screen.get(path).headers
+        policy = headers["Content-Security-Policy"]
+        assert "default-src 'self'" in policy and "img-src blob:" in policy
+        assert "frame-ancestors 'none'" in policy and "unsafe" not in policy
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["Cache-Control"] == "no-store"
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert "Access-Control-Allow-Origin" not in headers
+
+
+def test_ui_without_flask_explains_the_installation(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "a.png"
+    source.write_bytes(png())
+    monkeypatch.setitem(sys.modules, "needfix.ui.app", None)
+    monkeypatch.setitem(sys.modules, "flask", None)
+    assert main(["ui", str(source)]) == 2
+    assert "needfix[ui]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", [b"\xff\xd8\xff\xe0 no png", b"nothing known"])
+def test_ui_refuses_other_files(tmp_path, content, capsys):
+    source = tmp_path / "a.jpg"
+    source.write_bytes(content)
+    assert main(["ui", str(source), "--no-browser"]) in (2, 3)
+
+
+def test_interrupt_stops_server_and_workers(tmp_path, capsys, monkeypatch):
+    data, _ = damaged(photo(), (9000, 22000, 34000, 47000, 60000))
+    source = tmp_path / "a.bin"
+    source.write_bytes(data)
+    before = set(multiprocessing.active_children())
+    seen = []
+
+    def use(address):
+        """Do what a browser does, and press Ctrl+C in the end."""
+        try:
+            base, _, token = address.partition("#")
+            request = urllib.request.Request(base + "api/view", headers={"X-NeedFix-Token": token})
+            with urllib.request.urlopen(request, timeout=20) as answer:
+                seen.append(json.load(answer))
+            time.sleep(2)
+        finally:
+            _thread.interrupt_main()
+
+    def open_browser(address):
+        threading.Thread(target=use, args=(address,), daemon=True).start()
+        return True
+
+    monkeypatch.setattr("webbrowser.open", open_browser)
+    assert main(["ui", str(source), "--jobs", "2", "--budget", "1"]) == 0
+    assert seen and seen[0]["phase"] == "working"
+    assert "http://127.0.0.1:" in capsys.readouterr().out
+    assert set(multiprocessing.active_children()) <= before
+    assert not source.with_name("a.fixed.png").exists()
+
+
+def page_files():
+    root = resources.files("needfix.ui")
+    names = ("templates/page.html", "static/page.css", "static/page.js")
+    return {name: root.joinpath(name).read_text("utf-8") for name in names}
+
+
+def test_page_loads_nothing_from_elsewhere():
+    for name, content in page_files().items():
+        assert not re.findall(r"https?:|//[a-z]|@import|url\(", content), name
+
+
+def test_every_text_is_defined_and_used():
+    files = page_files()
+    script, page = files["static/page.js"], files["templates/page.html"]
+    used = set(re.findall(r"texts\.(\w+)", script + page))
+    used |= set(re.findall(r"say\(\"(\w+)\"", script))
+    strings = set(re.findall(r'"(\w+)"', script))
+    texts = messages.UI_TEXTS
+    assert used <= set(texts)
+    owners = {"by_engine", "by_person", "by_checksum"}
+    assert set(texts) <= used | strings | owners
+
+
+def test_texts_are_written_in_one_place():
+    for name, content in page_files().items():
+        letters = re.findall(r"[çğıöşüÇĞİÖŞÜâ]", content)
+        assert not letters, name
+
+
+def test_page_names_its_buttons(screen):
+    page = screen.client.get("/", base_url="http://127.0.0.1:5000").text
+    assert messages.UI_TEXTS["put_back"] in page and "{{" not in page
+    for button in re.findall(r"<button[^>]*>([^<]*)</button>", page):
+        assert button.strip() or 'id="save"' in page  # the script names this one
+    assert page.count('aria-label=""') == 0

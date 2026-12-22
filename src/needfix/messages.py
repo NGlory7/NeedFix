@@ -49,7 +49,121 @@ SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
 UNSOLVED_TITLE = "Çözülemeyen yerler:"
+NOT_NOW = "Arama sürerken bu yapılamaz."
+NOTHING_TO_CUT = "Bu dosyada elle silinebilecek bir yer kalmadı."
+OUTSIDE_OF_THE_CHUNK = "Seçilen baytlar bozuk bölümün dışında."
+ALREADY_CUT = "Bu baytlar zaten silinmiş."
+CANNOT_GUESS = "Bu tür bir resimde NeedFix aday bulamaz, baytları elle seçebilirsin."
+OUTSIDE_OF_THE_PICTURE = "Böyle bir satır yok."
+CANNOT_PUT_BACK = "Bu baytlar geri konamaz, sağlaması tutan bir bölümde duruyorlar."
+NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
+NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
+UNEXPECTED = "Beklenmeyen bir hata oldu. Dosyan değişmedi."
 TOO_MANY_INSERTIONS = "Dosya bu kadar çok çöp eklemek için çok küçük."
+
+
+UI_HELP = "dosyayı tarayıcıda, sana sorarak onarır; ekranı yalnızca bu bilgisayar açabilir"
+UI_BUDGET_HELP = "sormadan önce kendi başına en fazla bu kadar saniye ara (varsayılan: %(default)s)"
+NO_BROWSER_HELP = "tarayıcıyı açma, yalnızca adresi yaz"
+UI_NOT_INSTALLED = 'Ekran için bir parça eksik. Kurmak için: python -m pip install "needfix[ui]"'
+STALE = "Ekran bu arada değişti, bir daha dene."
+EXISTS = "Bu adda bir dosya zaten var."
+
+
+def serving(address: str) -> str:
+    return f"Onarım ekranı: {address}\nKapatmak için Ctrl+C."
+
+
+UI_TEXTS = {
+    "title": "{name} - NeedFix",
+    "kind": "{kind}",
+    "kind_size": "{kind}, {width} × {height}",
+    "left_none": "Fazla bayt sayısı henüz bilinmiyor",
+    "left": "{total} fazla bayttan {gone} tanesi silindi",
+    "left_all": "{total} fazla baytın hepsi silindi",
+    "undo": "Geri al",
+    "save": "Kaydet",
+    "save_as_is": "Bu hâliyle kaydet",
+    "picture": "Resim",
+    "bytes": "Baytlar",
+    "choices": "Adaylar",
+    # over the picture
+    "cut_label": "✂ {length}",
+    "proven_label": "✓ {length}",
+    "cut_title": "{length} bayt silindi, {place}",
+    "broken_title": "Resmin bozulmaya başladığı satır",
+    "row": "{row}. satır",
+    "caption_now": "Şimdiye kadarki silmelerle resim böyle görünüyor.",
+    "caption_trial": "Önizleme: {length} bayt silinirse resim böyle görünür.",
+    "caption_cut": "{length} bayt silinmişti. Aşağıda gösteriliyor.",
+    "caption_done": "Resmin tamamı açılıyor.",
+    "caption_point": "{row}. satırdan aramak için tıkla.",
+    "no_picture": "Bu dosyadan henüz resim çıkmıyor.",
+    # while the engine works
+    "working_first": "NeedFix dosyayı kendi başına onarmayı deniyor",
+    "working": "NeedFix kalan yerleri arıyor",
+    "working_row": "NeedFix {row}. satırın çevresini arıyor",
+    # a question
+    "ask": "Hangisi düzgün devam ediyor?",
+    "ask_about": "Resim {row}. satırda bozuluyor. Her kare, NeedFix'in bulduğu bir silmenin "
+    "sonucunu o satırın çevresinde gösterir.",
+    "ask_elsewhere": "Bozulma başka yerdeyse resimde başladığı satıra tıkla.",
+    "choice": "{length} bayt sil",
+    "choice_title": "{number}. aday: {length} bayt sil, {place}",
+    "more": "{count} aday daha göster",
+    "delete": "Bu {length} baytı sil",
+    "delete_none": "Sil",
+    "none_fits": "Hiçbiri, kendim seçeceğim",
+    "keys": "Klavyeyle: 1-9 seçer, Enter siler, Ctrl+Z geri alır.",
+    # choosing by hand
+    "own": "Silinecek baytları kendin seç",
+    "own_about": "Aşağıdaki baytların üzerinde sürükle, sonra başlangıcı ve uzunluğu tek tek "
+    "ayarla. Resim her değişiklikte yenilenir.",
+    "own_only": "NeedFix geçmeli ve 16 bitlik resimlerde aday bulamıyor. Son iki çöpü yine "
+    "sağlama toplamından kendisi bulur.",
+    "delete_own": "Seçilen {length} baytı sil",
+    "back_to_choices": "Adaylara dön",
+    # no way on
+    "stuck": "NeedFix buradan sonra ilerleyemedi",
+    "stuck_about": "Resim hâlâ bozuk. Son silme yanlış olabilir, ya da bozulma başka bir yerde "
+    "başlıyordur.",
+    "undo_last": "Son silmeyi geri al",
+    "go_on": "Kendim devam edeceğim",
+    "hopeless": "Bu dosyada elle silinebilecek bir yer yok",
+    "hopeless_about": "Fazla bayt kalmamış, baytların üzerine yazılmış ya da başlık okunamıyor. "
+    "Açılan kısmı kaydedebilirsin.",
+    # the end
+    "done": "Doğrulandı",
+    "done_about": "Resim baştan sona açılıyor ve {total} sağlama toplamının {passed} tanesi de "
+    "tutuyor.",
+    "by_engine": "NeedFix buldu",
+    "by_person": "sen seçtin",
+    "by_checksum": "sağlama buldu",
+    "log_entry": "{length} bayt, {place}",
+    "save_clean": "Temiz dosyayı kaydet",
+    "original_stays": "Özgün dosya değişmez.",
+    # saving
+    "saved": "Kaydedildi: {path}",
+    "saved_partial": "Kaydedildi, ama resim doğrulanmadı: {path}",
+    "overwrite": "Üzerine yaz",
+    "cancel": "Vazgeç",
+    # the bytes
+    "hex_deleted": "Silinen {length} bayt, {place}",
+    "hex_chosen": "Silinecek {length} bayt, {place}",
+    "start": "Başlangıç",
+    "start_down": "Başlangıcı bir bayt geri al",
+    "start_up": "Başlangıcı bir bayt ileri al",
+    "length": "Uzunluk",
+    "length_down": "Bir bayt kısalt",
+    "length_up": "Bir bayt uzat",
+    "earlier": "Önceki baytlar",
+    "later": "Sonraki baytlar",
+    "put_back": "Bu baytları geri koy",
+    # trouble
+    "lost": "NeedFix'e ulaşılamıyor. Program kapandıysa komutu yeniden çalıştır.",
+    "no_key": "Bu adres eksik. Ekranı, komutun yazdığı adresle aç.",
+}
+"""Every text of the repair screen. Words in braces are filled in by the page."""
 
 
 def error(problem: Exception) -> str:
