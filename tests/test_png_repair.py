@@ -14,10 +14,10 @@ from PIL import Image
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.edits import Evidence, apply_edits
 from needfix.files import NeedFixError
-from needfix.formats import analyze
+from needfix.formats import analyze, png_repair
 from needfix.formats import repair as repair_any
 from needfix.formats.base import Outcome
-from needfix.formats.png_repair import signature_edits, verify
+from needfix.formats.png_repair import repair_with_puzzle, signature_edits, verify
 from needfix.identify import FileType
 
 SIG = b"\x89PNG\r\n\x1a\n"
@@ -350,3 +350,41 @@ def test_a_large_chunk_does_not_break_the_time_limit():
     before = time.monotonic()
     repair(insert(right, (900_000, JUNK), (1_500_000, JUNK * 11)), seconds=1)
     assert time.monotonic() - before < 5
+
+
+def test_searches_that_are_not_needed_any_more_are_closed(monkeypatch):
+    """An open search keeps its processes. The repair must not leave that to chance."""
+    states = []
+    places = (9000, 15000, 22000, 30000)
+
+    class Generous:
+        """Finds the solution at once and could go on."""
+
+        best = None
+
+        def __iter__(self):
+            states.append("open")
+            try:
+                size = len(JUNK)
+                yield tuple((offset - 41 + size * i, size) for i, offset in enumerate(places))
+                yield ()
+            finally:
+                states[states.index("open")] = "closed"
+
+    monkeypatch.setattr(
+        "needfix.formats.png_many.ManyPieces.search", lambda self, *args: Generous()
+    )
+    kept = []
+    monkeypatch.setattr(
+        "needfix.formats.png_repair._units",
+        lambda parts, make=png_repair._units: kept.append(make(parts)) or kept[-1],
+    )
+    assert_exact(insert(ONE_IDAT, *((offset, JUNK) for offset in places)), ONE_IDAT)
+    assert kept and states and set(states) == {"closed"}
+
+
+def test_a_stopped_repair_ends_early():
+    data = insert(ONE_IDAT, *((offset, JUNK) for offset in range(9000, 45000, 4000)))
+    start = time.monotonic()
+    result, _ = repair_with_puzzle(data, start + 60, stopped=lambda: time.monotonic() - start > 1)
+    assert time.monotonic() - start < 12 and result.outcome is not Outcome.VERIFIED

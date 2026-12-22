@@ -5,7 +5,7 @@ finds the last pieces, and the checksum of the picture data proves the result.
 """
 
 import zlib
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import accumulate, islice
@@ -23,7 +23,7 @@ from needfix.crc import (
 from needfix.formats.png_picture import Layout
 from needfix.formats.png_search import LENGTHS, Picture, find_alarms, guesses
 from needfix.formats.png_stream import Header, StreamCheck
-from needfix.search import Search, Step
+from needfix.search import Search, Step, never
 
 _NEAR = 8 * 1024
 _FRONT_STEP = 16 * 1024
@@ -460,7 +460,8 @@ class ManyPieces:
             )
         return result
 
-    def search(self, jobs: int) -> Search[Task, Deletions]:
+    def search(self, jobs: int, stopped: Callable[[], bool] = never) -> Search[Task, Deletions]:
         # Without a result, the path that calmed most of the picture is the best one.
         self.parts = jobs
-        return Search(self, [(0.0, Task())], self.deadline, jobs, lambda task: task.points)
+        first = [(0.0, Task())]
+        return Search(self, first, self.deadline, jobs, lambda task: task.points, stopped)

@@ -6,7 +6,7 @@ import time
 import warnings
 import zlib
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import islice, takewhile
 
@@ -23,6 +23,7 @@ from needfix.formats.png_many import TWO_PIECES, ManyPieces, near_to_far
 from needfix.formats.png_picture import Layout
 from needfix.formats.png_stream import MAX_PIXELS, PIXEL_FORMATS, Header, StreamCheck, has_a_row
 from needfix.identify import SIGNATURES, FileType, match_signature
+from needfix.search import never
 
 _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _LONG_HEAD = 256
@@ -280,6 +281,7 @@ class _Settings:
     header: Header | None
     deadline: float
     jobs: int
+    stopped: Callable[[], bool]
 
 
 class _Unit:
@@ -311,6 +313,11 @@ class _Unit:
             self._attempts[key] = _Attempt(self, stream, front, settings)
         yield from self._attempts[key]
 
+    def close(self) -> None:
+        """End all searches, which may still have processes at work."""
+        for attempt in self._attempts.values():
+            attempt.close()
+
 
 class _Attempt:
     """The search for a repair of one chunk behind given picture data."""
@@ -335,7 +342,10 @@ class _Attempt:
             yield self._known[index]
             index += 1
 
-    def _search(self) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+    def close(self) -> None:
+        self._more.close()
+
+    def _search(self) -> Generator[tuple[ChunkFix, StreamCheck]]:
         many = _many_pieces(self._raw, self._front, self._settings)
         if many and (many[1].layout is None or many[1].surplus < _FEWEST_FOR_MANY):
             many = None
@@ -343,8 +353,8 @@ class _Attempt:
         if many is None:
             return
         frame, problem = many
-        search = problem.search(self._settings.jobs)
-        for deletions in search:
+        search = problem.search(self._settings.jobs, self._settings.stopped)
+        for deletions in _closing(search):
             content = remove(problem.body, deletions)
             after = self._stream.copy()
             if after.feed(content):
@@ -384,6 +394,16 @@ class _Attempt:
                 yield fix, after
             if time.monotonic() > deadline:
                 return
+
+
+def _closing[T](items: Iterable[T]) -> Generator[T]:
+    """The items, and the end of what makes them as soon as no more are wanted."""
+    iterator = iter(items)
+    try:
+        yield from iterator
+    finally:
+        if isinstance(iterator, Generator):
+            iterator.close()
 
 
 def _many_pieces(raw: bytes, front: bytes, settings: _Settings) -> tuple[Frame, ManyPieces] | None:
@@ -433,7 +453,8 @@ def _solve_picture(
 
     options = [follow(StreamCheck(settings.header, settings.deadline))] if units else []
     while options:
-        found = next(options[-1], None) if time.monotonic() < settings.deadline else None
+        over = time.monotonic() > settings.deadline or settings.stopped()
+        found = None if over else next(options[-1], None)
         if found is None:
             options.pop()
             if chosen:
@@ -613,10 +634,13 @@ class Puzzle:
 class _Repair:
     """Collects the edits and the parts that could not be solved."""
 
-    def __init__(self, data: bytes, deadline: float, jobs: int) -> None:
+    def __init__(
+        self, data: bytes, deadline: float, jobs: int, stopped: Callable[[], bool]
+    ) -> None:
         self.data = data
         self.deadline = deadline
         self.jobs = jobs
+        self.stopped = stopped
         self.edits: list[Edit] = []
         self.unsolved: list[Region] = []
         self.header: _Part | None = None
@@ -721,26 +745,36 @@ class _Repair:
     def _header_and_picture(self, part: _Part) -> None:
         """Repair the header and the picture data, which confirm each other."""
         units = _units(self.picture)
+        try:
+            self._solve(part, units)
+        finally:  # also when the user interrupts the program
+            for unit in units:
+                unit.close()
+
+    def _settings(self, header: Header | None, jobs: int) -> _Settings:
+        return _Settings(header, self.deadline, jobs, self.stopped)
+
+    def _solve(self, part: _Part, units: list[_Unit]) -> None:
         search = _HeaderSearch(part.raw, _share(self.deadline, 10))
         fix, choice, proven = None, [], False
         for candidate in search.candidates:
             header = Header.parse(candidate.content)
             assert header is not None
             _check_size(header)
-            found, stream = _solve_picture(units, _Settings(header, self.deadline, self.jobs))
+            found, stream = _solve_picture(units, self._settings(header, self.jobs))
             if fix is None or len(found) > len(choice) or stream:
                 fix, choice, proven = candidate, found, stream is not None
             if stream:
                 break
         if not proven and not search.solved:
-            found, stream = _solve_picture(units, _Settings(None, self.deadline, 1))
+            found, stream = _solve_picture(units, self._settings(None, 1))
             sized = next(search.by_size(stream.size), None) if stream else None
             if sized:
                 fix = sized
                 header = Header.parse(sized.content)
                 assert header is not None
                 _check_size(header)
-                choice, stream = _solve_picture(units, _Settings(header, self.deadline, self.jobs))
+                choice, stream = _solve_picture(units, self._settings(header, self.jobs))
                 proven = stream is not None
             elif fix is None:
                 choice = found
@@ -791,7 +825,7 @@ class _Repair:
     def _hand_over(
         self, part: _Part, front: bytes, later: list[_Unit], header: Header | None
     ) -> None:
-        many = _many_pieces(part.raw, front, _Settings(header, math.inf, 1))
+        many = _many_pieces(part.raw, front, _Settings(header, math.inf, 1, never))
         if many:
             frame, problem = many
             behind = b"".join(other.raw[8:-4] for unit in later for other in unit.parts)
@@ -864,10 +898,13 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
 
 
 def repair_with_puzzle(
-    data: bytes, deadline: float, jobs: int = 1
+    data: bytes, deadline: float, jobs: int = 1, stopped: Callable[[], bool] = never
 ) -> tuple[RepairResult, Puzzle | None]:
-    """The same, and what a person could help with if the repair is not complete."""
-    work = _Repair(data, deadline, jobs)
+    """The same, and what a person could help with if the repair is not complete.
+
+    `stopped` is asked again and again whether to end before the deadline.
+    """
+    work = _Repair(data, deadline, jobs, stopped)
     result = work.run()
     return result, None if result.outcome is Outcome.VERIFIED else work.puzzle
 

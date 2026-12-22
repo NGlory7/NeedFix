@@ -49,6 +49,10 @@ def _work(task: object) -> Step[Any, Any]:
     return _problem.work(task)
 
 
+def never() -> bool:
+    return False
+
+
 @dataclass(slots=True)
 class Search[T, R]:
     """Iterate over it to get the results as they are found.
@@ -62,6 +66,8 @@ class Search[T, R]:
     jobs: int = 1
     merit: Callable[[T], float] | None = None
     """What makes a task good if there is no result. Without it, a low cost does."""
+    stopped: Callable[[], bool] = never
+    """Asked again and again whether to end before the deadline."""
     best: T | None = field(default=None, init=False)
     """The latest task with the highest merit."""
 
@@ -91,7 +97,7 @@ class Search[T, R]:
             except BrokenProcessPool:  # perhaps too little memory, so go on alone
                 for entry in running.values():
                     heapq.heappush(queue, entry)
-        while queue and time.monotonic() < self.deadline:
+        while queue and time.monotonic() < self.deadline and not self.stopped():
             step = self.problem.work(heapq.heappop(queue)[2])
             add(step.tasks)
             yield from step.results
@@ -108,7 +114,9 @@ class Search[T, R]:
         pool = ProcessPoolExecutor(jobs, CONTEXT, _start_worker, (self.problem,))
         try:
             while (left := self.deadline - time.monotonic()) > 0 and (queue or running):
-                while queue and len(running) < jobs:
+                if self.stopped():
+                    return
+                while queue and len(running) < jobs and not self.stopped():
                     entry = heapq.heappop(queue)
                     try:
                         running[pool.submit(_work, entry[2])] = entry

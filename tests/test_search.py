@@ -112,3 +112,14 @@ class Fragile(Digits):
 def test_search_goes_on_alone_when_other_processes_die():
     search = Search(Fragile("402"), [(0, "")], time.monotonic() + 40, 2)
     assert next(iter(search)) == "402"
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_can_be_stopped_before_the_deadline(jobs):
+    start = time.monotonic()
+    before = set(multiprocessing.active_children())
+    stopped = lambda: time.monotonic() - start > 1  # noqa: E731
+    search = Search(Digits("9" * 900, pause=0.05), [(0, "")], start + 60, jobs, stopped=stopped)
+    assert list(search) == []
+    assert time.monotonic() - start < 15
+    assert set(multiprocessing.active_children()) <= before

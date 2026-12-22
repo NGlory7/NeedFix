@@ -295,15 +295,16 @@ def test_pictures_of_every_kind(session_of, kind):
         assert shown.tobytes() == real.convert("RGBA").tobytes()
 
 
-def test_close_leaves_no_process():
+@pytest.mark.parametrize("moment", [0.1, 0.7, 1.4, 3])
+def test_close_leaves_no_process(moment):
     before = set(multiprocessing.active_children())
     data, _ = with_junk(PHOTO, places(8, 3), 3)
     session = Session(data, 1.0, 3)
     session.start()
-    time.sleep(3)
+    time.sleep(moment)
     start = time.monotonic()
     session.close()
-    assert time.monotonic() - start < 8
+    assert time.monotonic() - start < 15
     assert set(multiprocessing.active_children()) <= before
 
 

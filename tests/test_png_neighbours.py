@@ -192,7 +192,7 @@ def test_wrong_guesses_do_not_hide_the_picture(monkeypatch):
         def __iter__(self):
             return iter(())
 
-    monkeypatch.setattr(png_repair.ManyPieces, "search", lambda self, jobs: Wrong())
+    monkeypatch.setattr(png_repair.ManyPieces, "search", lambda self, *args: Wrong())
     assert repair(damaged, seconds=3).outcome is Outcome.PARTIAL
 
 

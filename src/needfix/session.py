@@ -44,6 +44,9 @@ _FIRST_WINDOWS, _MORE_WINDOWS = 2, 4
 _TASK_SECONDS = 20.0
 _SAVE_SECONDS = 2.0
 _CHECK_INTERVAL = 0.2
+_LONGEST_END = 5.0
+"""How long to wait for a calculation that cannot be interrupted. Without its processes, the
+thread ends together with the program."""
 _STREAM_STEP = 4096
 
 
@@ -188,8 +191,12 @@ class _Helpers:
     def _with_others(
         pool: ProcessPoolExecutor, tasks: Sequence[Task], current: Callable[[], bool]
     ) -> Iterator[Step[Task, Deletions]]:
-        waiting = {pool.submit(_work, task) for task in tasks}
+        waiting = set()
         try:
+            for task in tasks:
+                if not current():
+                    raise StaleError
+                waiting.add(pool.submit(_work, task))
             while waiting:
                 done, waiting = wait(waiting, _CHECK_INTERVAL, FIRST_COMPLETED)
                 if not current():
@@ -296,7 +303,7 @@ class Session:
             self._changed.notify_all()
         self._stop_workers()
         if self._thread.is_alive():
-            self._thread.join(_CHECK_INTERVAL * 5)
+            self._thread.join(_LONGEST_END)
             self._stop_workers()  # it may just have started new ones
 
     def _stop_workers(self) -> None:
@@ -627,7 +634,7 @@ class Session:
 
     def _think(self, state: _State, current: Callable[[], bool]) -> _State:
         if state.result is None:
-            return self._examine(state)
+            return self._examine(state, current)
         assert state.puzzle is not None
         helpers = self._helpers_for(state.puzzle.problem)
         if state.phase is not Phase.WORKING:
@@ -678,11 +685,15 @@ class Session:
             self._helpers = _Helpers(problem, self._jobs)
         return self._helpers
 
-    def _examine(self, state: _State) -> _State:
+    def _examine(self, state: _State, current: Callable[[], bool]) -> _State:
         """Let the engine try alone, as far as it gets."""
         pairs = _pairs(state.fixed)
         deadline = time.monotonic() + self._budget
-        result, puzzle = repair_with_puzzle(remove(self.data, pairs), deadline, self._jobs)
+        result, puzzle = repair_with_puzzle(
+            remove(self.data, pairs), deadline, self._jobs, lambda: not current()
+        )
+        if not current():
+            raise StaleError
         if result.outcome is Outcome.VERIFIED:
             return _State(Phase.SOLVED, state.fixed, result)
         if puzzle is None:
