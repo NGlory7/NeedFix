@@ -29,7 +29,7 @@ _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _LONG_HEAD = 256
 _SMALLEST_HEADER = 17  # the content and the CRC
 _MAX_HEADERS = 20
-_EXACT_SHARE = 4
+_EXACT_SHARE = 10
 """The search for few pieces gets this part of the time when there may be many."""
 _MIN_STEP = 4096
 _FEWEST_FOR_MANY = 3

@@ -6,9 +6,10 @@ further tasks, and the tasks with the lowest cost are worked on first.
 
 import heapq
 import itertools
+import math
 import multiprocessing
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -56,24 +57,28 @@ class Search[T, R]:
     first: Iterable[tuple[float, T]]
     deadline: float
     jobs: int = 1
-    best: T | None = None
-    """The task with the lowest cost of all, useful when there is no result."""
-    _best_cost: float = field(default=float("inf"), init=False)
+    merit: Callable[[T], float] | None = None
+    """What makes a task good if there is no result. Without it, a low cost does."""
+    best: T | None = field(default=None, init=False)
+    """The latest task with the highest merit."""
 
     def __iter__(self) -> Iterator[R]:
         queue: list[tuple[float, int, T]] = []
         numbers = itertools.count()
 
         known: set[T] = set()
+        highest = -math.inf
 
         def add(tasks: Iterable[tuple[float, T]]) -> None:
+            nonlocal highest
             for cost, task in tasks:
                 if task in known:
                     continue
                 known.add(task)
                 heapq.heappush(queue, (cost, next(numbers), task))
-                if cost <= self._best_cost:
-                    self._best_cost, self.best = cost, task
+                merit = self.merit(task) if self.merit else -cost
+                if merit >= highest:
+                    highest, self.best = merit, task
 
         add(self.first)
         if self.jobs == 1:

@@ -27,7 +27,6 @@ class Digits:
 def test_finds_the_result(jobs):
     search = Search(Digits("4711"), [(0, "")], time.monotonic() + 30, jobs)
     assert next(iter(search)) == "4711"
-    assert search.best == "4711"
 
 
 def test_cheapest_task_comes_first():
@@ -40,6 +39,29 @@ def test_cheapest_task_comes_first():
 
     assert list(Search(Recorder(), [(3, "late"), (0, "start")], time.monotonic() + 5, 1)) == []
     assert seen == ["start", "a", "b", "late"]
+
+
+def test_best_task_has_the_highest_merit():
+    class Words:
+        def work(self, task):
+            return Step([], [(1, "long word"), (5, "a"), (0, "word")] if task == "" else [])
+
+    search = Search(Words(), [(0, "")], time.monotonic() + 5, 1, len)
+    assert list(search) == [] and search.best == "long word"
+    cheapest = Search(Words(), [(3, "")], time.monotonic() + 5)
+    assert list(cheapest) == [] and cheapest.best == "word"
+
+
+def test_equal_tasks_are_worked_on_once():
+    seen = []
+
+    class Loop:
+        def work(self, task):
+            seen.append(task)
+            return Step([], [(0, 1), (0, 2), (0, 1)])
+
+    list(Search(Loop(), [(0, 1)], time.monotonic() + 5))
+    assert sorted(seen) == [1, 2]
 
 
 def test_all_results_are_found_when_asked_for():

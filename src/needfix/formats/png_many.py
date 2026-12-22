@@ -6,7 +6,7 @@ finds the last pieces, and the checksum of the picture data proves the result.
 
 import zlib
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from needfix.crc import Deletions, LastDeletion, Window, combine, find_deletions, remove, shift
@@ -17,16 +17,19 @@ from needfix.search import Search, Step
 
 _NEAR = 8 * 1024
 _FRONT_STEP = 16 * 1024
-_MAX_WINDOWS = 6
+_MAX_WINDOWS = 24
 _MAX_GUESSES = 12
 _TWIN_REACH = 96
 _MAX_COMBINATIONS = 10_000
+_MAX_FINISHED_TWINS = 12
+_MAX_FINISH_WINDOWS = 2
 
 # A path is good when few deletions make much of the picture calm.
-_COST_OF_DELETION = 1.0
+_COST_OF_DELETION = 5.0
 _POINTS_PER_COST = 20.0
-_COST_OF_LATER_WINDOW = 0.5
-_COST_OF_LONG_JUNK = 6.0
+_COST_OF_LATER_WINDOW = 0.3
+_COST_OF_LONG_JUNK = 8.0
+_COST_OF_LATER_GUESS = 0.1
 
 type Twins = tuple[tuple[int, ...], ...]
 
@@ -62,6 +65,8 @@ class Task:
     points: float = field(default=0.0, compare=False)
     window: Window | None = None
     lengths: range = LENGTHS[0]
+    only_finish: bool = False
+    """Only ask the CRC for the last deletions, without another guess."""
 
     @property
     def cost(self) -> float:
@@ -119,9 +124,14 @@ class ManyPieces:
 
     def work(self, task: Task) -> Step[Task, Deletions]:
         data = remove(self.body, task.deletions)
+        if task.only_finish:
+            return Step(self._results(self._last_two(task, data)), [])
         if task.window is None:
             return self._continue(task, data)
-        return Step([], [(new.cost, new) for new in self._guess(task, data, task.window)])
+        tasks = []
+        for rank, new in enumerate(self._guess(task, data, task.window)):
+            tasks.append((new.cost + rank * _COST_OF_LATER_GUESS, new))
+        return Step([], tasks)
 
     def _guess(self, task: Task, data: bytes, window: Window) -> Iterator[Task]:
         """The best deletions in the window, with their twins."""
@@ -137,6 +147,9 @@ class ManyPieces:
                 groups.append((guess.length, guess.gain, [guess.offset]))
         for length, gain, offsets in groups[:_MAX_GUESSES]:
             yield task.with_deletion(offsets, length, gain)
+            for offset in offsets[1:_MAX_FINISHED_TWINS]:
+                twin = task.with_deletion([offset], length, gain)
+                yield replace(twin, only_finish=True)
 
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
         """Let the CRC find the last deletions, and prepare guesses if there are more."""
@@ -144,11 +157,8 @@ class ManyPieces:
         gone = sum(length for _, length in task.deletions)
         checked = sum(task.deletions[-1]) - gone if task.deletions else 0
         alarms = find_alarms(self._picture, data, checked)
-        results = []
-        for deletions in self._last_ones(task, data, left, alarms.reach):
-            stream = self._stream.copy()
-            if deletions not in results and stream.feed(remove(self.body, deletions)):
-                results.append(deletions)
+        results = self._results(self._last_one(task, data, left))
+        results += self._results(self._last_two(task, data))
         tasks = []
         for rank, window in enumerate(alarms.windows[:_MAX_WINDOWS]):
             for kind, lengths in enumerate(LENGTHS):
@@ -159,21 +169,29 @@ class ManyPieces:
                     tasks.append((task.cost + extra, guess))
         return Step(results, tasks)
 
-    def _last_ones(self, task: Task, data: bytes, left: int, reach: int) -> Iterator[Deletions]:
-        """All ways to finish with a right CRC: one deletion with twins, or two without."""
-        start = zlib.crc32(self.name)
+    def _results(self, found: Iterator[Deletions]) -> list[Deletions]:
+        """The deletions that leave a picture. The CRC alone may be right by accident."""
+        return [
+            deletions
+            for deletions in dict.fromkeys(found)
+            if self._stream.copy().feed(remove(self.body, deletions))
+        ]
+
+    def _last_one(self, task: Task, data: bytes, left: int) -> Iterator[Deletions]:
+        """Finish with one more deletion, or none, whichever twins are right."""
         last = LastDeletion(data, left, self.crc)
         for low, high, beginnings in self._beginnings(task, left, len(data)):
             for prefix, more in last.find(beginnings.keys(), low, high):
                 chosen = beginnings[prefix]
                 yield combine(chosen, more) if more else chosen
+
+    def _last_two(self, task: Task, data: bytes) -> Iterator[Deletions]:
+        """Finish with two more deletions if all others are exactly right."""
+        left = len(data) - (len(self.body) - self.surplus)
+        _, reach = self._stream.along(data, _FRONT_STEP)
+        windows = near_to_far(len(data) if reach is None else reach)[:_MAX_FINISH_WINDOWS]
         for more in find_deletions(
-            data,
-            left,
-            start,
-            self.crc,
-            windows=near_to_far(reach)[:2],
-            deadline=self.deadline,
+            data, left, zlib.crc32(self.name), self.crc, windows=windows, deadline=self.deadline
         ):
             yield combine(task.deletions, more)
 
@@ -239,4 +257,5 @@ class ManyPieces:
         return result
 
     def search(self, jobs: int) -> Search[Task, Deletions]:
-        return Search(self, [(0.0, Task())], self.deadline, jobs)
+        # Without a result, the path that calmed most of the picture is the best one.
+        return Search(self, [(0.0, Task())], self.deadline, jobs, lambda task: task.points)
