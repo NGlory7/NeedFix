@@ -8,6 +8,7 @@ import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import accumulate
 
 from needfix.crc import Deletions, LastDeletion, Window, combine, find_deletions, remove, shift
 from needfix.formats.png_picture import Layout
@@ -25,11 +26,18 @@ _MAX_FINISHED_TWINS = 12
 _MAX_FINISH_WINDOWS = 2
 
 # A path is good when few deletions make much of the picture calm.
-_COST_OF_DELETION = 5.0
-_POINTS_PER_COST = 20.0
+_COST_OF_DELETION = 2.0
+_POINTS_PER_COST = 60.0
 _COST_OF_LATER_WINDOW = 0.3
 _COST_OF_LONG_JUNK = 8.0
 _COST_OF_LATER_GUESS = 0.1
+_COST_OF_FAR_WINDOW = 1.0
+_SMALL = 64 * 1024
+_COST_OF_LAST_TWO = 0.2, 2.0
+"""What the exact search for the last two pieces costs in small and in larger chunks."""
+_COST_OF_VAIN_SEARCH = 2.0
+TWO_PIECES = 48
+"""Two pieces of junk are rarely longer than this together."""
 
 type Twins = tuple[tuple[int, ...], ...]
 
@@ -46,6 +54,20 @@ def near_to_far(reach: int) -> list[Window]:
         windows.append((low, high))
         high, size = low - 1, size * 4
     return windows
+
+
+def _most_ranks(sizes: list[int]) -> int:
+    """How large the sum of the ranks may be if one of so many is chosen from each list."""
+    most = 0
+    ways = [1]  # item i is the number of choices with the sum i
+    for size in sizes:
+        ways = [
+            sum(ways[max(0, total - size + 1) : total + 1]) for total in range(len(ways) + size - 1)
+        ]
+    choices = list(accumulate(ways))
+    while most + 1 < len(choices) and choices[most + 1] <= _MAX_COMBINATIONS:
+        most += 1
+    return most
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +87,9 @@ class Task:
     points: float = field(default=0.0, compare=False)
     window: Window | None = None
     lengths: range = LENGTHS[0]
+    doubt: float = 0.0
+    part: Window | None = None
+    """The part of the window that this task is about, if others do the rest."""
     only_finish: bool = False
     """Only ask the CRC for the last deletions, without another guess."""
 
@@ -103,6 +128,8 @@ class ManyPieces:
     name: bytes
     crc: int
     deadline: float
+    parts: int = 1
+    """In how many tasks the guesses for one window are split."""
 
     def __getstate__(self) -> dict[str, object]:
         # What is unpacked already stays in its process.
@@ -130,13 +157,20 @@ class ManyPieces:
             return self._continue(task, data)
         tasks = []
         for rank, new in enumerate(self._guess(task, data, task.window)):
-            tasks.append((new.cost + rank * _COST_OF_LATER_GUESS, new))
+            cost = new.cost + rank * _COST_OF_LATER_GUESS
+            if new.only_finish:
+                if self._left(new) > TWO_PIECES:
+                    continue  # which twin is right matters only for the last pieces
+                cost += self._cost_of_last_two()
+            tasks.append((cost, new))
         return Step([], tasks)
 
     def _guess(self, task: Task, data: bytes, window: Window) -> Iterator[Task]:
         """The best deletions in the window, with their twins."""
         groups: list[tuple[int, float, list[int]]] = []
-        for guess in guesses(self._picture, data, window, task.lengths, self.deadline):
+        for guess in guesses(
+            self._picture, data, window, task.lengths, self.deadline, task.part, task.doubt
+        ):
             if guess.gain <= 0:
                 break
             for length, _, offsets in groups:
@@ -152,22 +186,49 @@ class ManyPieces:
                 yield replace(twin, only_finish=True)
 
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
-        """Let the CRC find the last deletions, and prepare guesses if there are more."""
-        left = len(data) - (len(self.body) - self.surplus)
-        gone = sum(length for _, length in task.deletions)
+        """Prepare more guesses, and let the CRC find the last pieces if few bytes are left."""
+        left = self._left(task)
+        gone = self.surplus - left
         checked = sum(task.deletions[-1]) - gone if task.deletions else 0
         alarms = find_alarms(self._picture, data, checked)
         results = self._results(self._last_one(task, data, left))
-        results += self._results(self._last_two(task, data))
         tasks = []
-        for rank, window in enumerate(alarms.windows[:_MAX_WINDOWS]):
-            for kind, lengths in enumerate(LENGTHS):
-                lengths = range(lengths.start, min(lengths.stop, left + 1))
-                if lengths:
-                    extra = rank * _COST_OF_LATER_WINDOW + kind * _COST_OF_LONG_JUNK
-                    guess = Task(task.deletions, task.twins, task.points, window, lengths)
-                    tasks.append((task.cost + extra, guess))
+        if left <= TWO_PIECES and len(self.body) <= _SMALL:
+            results += self._results(self._last_two(task, data))
+        else:  # it takes long, and it is in vain when there are more than two
+            too_many = -(-max(0, left - TWO_PIECES) // LENGTHS[0].stop)
+            late = self._cost_of_last_two() + too_many * _COST_OF_VAIN_SEARCH
+            tasks.append((task.cost + late, replace(task, only_finish=True)))
+        for windows, far in ((alarms.windows, 0.0), (alarms.far_windows, _COST_OF_FAR_WINDOW)):
+            for rank, window in enumerate(windows[:_MAX_WINDOWS]):
+                for kind, lengths in enumerate(LENGTHS):
+                    lengths = range(lengths.start, min(lengths.stop, left + 1))
+                    if not lengths:
+                        continue
+                    extra = far + rank * _COST_OF_LATER_WINDOW + kind * _COST_OF_LONG_JUNK
+                    doubt = alarms.doubts[window]
+                    extra += doubt / _POINTS_PER_COST
+                    guess = Task(task.deletions, task.twins, task.points, window, lengths, doubt)
+                    tasks += [
+                        (task.cost + extra, replace(guess, part=part))
+                        for part in self._split(window)
+                    ]
         return Step(results, tasks)
+
+    def _split(self, window: Window) -> list[Window | None]:
+        low, high = window
+        if self.parts == 1:
+            return [None]
+        size = -(-(high + 1 - low) // self.parts)
+        return [(start, min(high, start + size - 1)) for start in range(low, high + 1, size)]
+
+    def _cost_of_last_two(self) -> float:
+        """In a large chunk it takes as long as several guesses, which are better there."""
+        return _COST_OF_LAST_TWO[len(self.body) > _SMALL]
+
+    def _left(self, task: Task) -> int:
+        """How many bytes are still too many."""
+        return self.surplus - sum(length for _, length in task.deletions)
 
     def _results(self, found: Iterator[Deletions]) -> list[Deletions]:
         """The deletions that leave a picture. The CRC alone may be right by accident."""
@@ -187,7 +248,7 @@ class ManyPieces:
 
     def _last_two(self, task: Task, data: bytes) -> Iterator[Deletions]:
         """Finish with two more deletions if all others are exactly right."""
-        left = len(data) - (len(self.body) - self.surplus)
+        left = self._left(task)
         _, reach = self._stream.along(data, _FRONT_STEP)
         windows = near_to_far(len(data) if reach is None else reach)[:_MAX_FINISH_WINDOWS]
         for more in find_deletions(
@@ -205,7 +266,7 @@ class ManyPieces:
         so there is one answer for each stretch between the deletions.
         """
         effects = self._effects(task)
-        most = int(_MAX_COMBINATIONS ** (1 / max(1, len(effects))))
+        most = _most_ranks([len(choices) for choices in effects])
         places = [0]
         gone = 0
         for offset, length in task.deletions:
@@ -213,19 +274,20 @@ class ManyPieces:
             gone += length
         places.append(size)
         for index, (low, high) in enumerate(zip(places, places[1:], strict=False)):
-            beginnings: dict[int, Deletions] = {zlib.crc32(self.name): ()}
+            # The likely twins come first, so the sum of their ranks is limited.
+            known: dict[int, tuple[int, Deletions]] = {zlib.crc32(self.name): (0, ())}
             for number, choices in enumerate(effects):
                 in_front = number < index
                 moved = [
                     (effect if in_front else shift(effect, left), deletion)
-                    for effect, deletion in choices[:most]
+                    for effect, deletion in choices[: most + 1]
                 ]
-                beginnings = {
-                    crc ^ effect: (*before, deletion)
-                    for crc, before in beginnings.items()
-                    for effect, deletion in moved
+                known = {
+                    crc ^ effect: (ranks + rank, (*before, deletion))
+                    for crc, (ranks, before) in known.items()
+                    for rank, (effect, deletion) in enumerate(moved[: most + 1 - ranks])
                 }
-            yield low, high, beginnings
+            yield low, high, {crc: deletions for crc, (_, deletions) in known.items()}
             if not left:
                 return  # nothing more to delete, so all stretches are the same
 
@@ -258,4 +320,5 @@ class ManyPieces:
 
     def search(self, jobs: int) -> Search[Task, Deletions]:
         # Without a result, the path that calmed most of the picture is the best one.
+        self.parts = jobs
         return Search(self, [(0.0, Task())], self.deadline, jobs, lambda task: task.points)

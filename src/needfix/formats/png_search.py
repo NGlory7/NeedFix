@@ -9,7 +9,15 @@ from dataclasses import dataclass
 from heapq import nlargest
 from itertools import accumulate
 
-from needfix.formats.png_picture import SEGMENT, CalmModel, Layout, judge, roughness, unfilter
+from needfix.formats.png_picture import (
+    SEGMENT,
+    CalmModel,
+    Layout,
+    judge,
+    judge_all,
+    roughness,
+    unfilter,
+)
 
 LENGTHS = (range(1, 25), range(25, 65))
 """The lengths of junk that are looked for, the likely ones first."""
@@ -26,8 +34,12 @@ _LOOK_AHEAD = 8 * 1024 * 1024
 _ALARM_DROP = 30.0
 _BEFORE, _BEHIND = 600, 150
 """How far around an alarm the junk is looked for."""
+_FAR_BEFORE = (1500,)
+"""How far in front of an alarm it may be, though that is rare."""
 
 _FIRST_LOOK = 2500
+_MOST_WAITING = 1024 * 1024
+"""Unpacked rows are kept until there are so many bytes, and then judged together."""
 _LOOKS = ((9_000, 120, 12), (100_000, 40, 40))
 """Horizon in bytes, and how many guesses stay: at least so many, at least one in so many."""
 _NOISE_SAMPLES, _NOISE_LENGTH = 150, 10
@@ -100,6 +112,11 @@ class Alarms:
 
     windows: tuple[tuple[int, int], ...]
     """Stretches of the data that may hold the junk, the most likely ones first."""
+    far_windows: tuple[tuple[int, int], ...]
+    """The stretches in front of them, in the same order. Junk is rarely there."""
+    doubts: dict[tuple[int, int], float]
+    """How much noise there seems to be in front of each window. Junk that is behind
+    noise is hardly the first piece."""
     reach: int
     """How much of the data can be unpacked at most."""
 
@@ -146,20 +163,33 @@ def find_alarms(picture: Picture, data: bytes, checked: int = 0) -> Alarms:
     if not clean:
         places.append((reach + _STEP, sums[-1]))
     windows = []
+    far: dict[tuple[int, int], list[tuple[int, int]]] = {}
     start = 0
     for place, weight in places:
         # The step that failed may still begin with valid data.
         low, high = max(start, place - _BEFORE), min(len(data), reach + _STEP, place + _BEHIND)
         if low <= min(high, reach):
-            windows.append((weight, (low, high)))
+            window = low, high
+            windows.append((weight, window))
+            for before in _FAR_BEFORE:
+                if (further := max(start, place - before)) < low:
+                    far.setdefault(window, []).append((further, low - 1))
+                    low = further
             start = high + 1
     # The junk is mostly at the likeliest place or at one of the first ones.
     likely = sorted(windows, key=lambda window: -window[0])[:2]
     new = [window for window in windows if window[1][1] >= checked]
     order = [*likely[:1], *new[:3], *likely[1:], *new[3:], *windows]
-    return Alarms(
-        tuple(dict.fromkeys(window for _, window in order)), min(len(data), reach + _STEP)
-    )
+    near_ones = tuple(dict.fromkeys(window for _, window in order))
+    far_ones = tuple(window for near in near_ones for window in far.get(near, ()))
+    ends = tuple(layout.judged(size) for size in sizes)
+    scores = _Rows(values, ends).score(model, (0.0, 0.0))
+    doubts = {
+        window: evidence - total
+        for window in (*near_ones, *far_ones)
+        for total, evidence in [scores[min(window[0] // _STEP, len(sizes))]]
+    }
+    return Alarms(near_ones, far_ones, doubts, min(len(data), reach + _STEP))
 
 
 # --- which deletion calms the picture ----------------------------------------
@@ -214,7 +244,7 @@ class _Try:
     previous: bytes
     front: int
     """How many steps the window has in front of that row."""
-    ahead: _Rows
+    ahead: _Rows = _Rows()
     """What follows, from that row on."""
     points: float = 0.0
 
@@ -229,6 +259,8 @@ class _Window:
         self._layout = picture.layout
         self._front = _Rows()
         self._steps: list[float] = []
+        self._waiting: list[tuple[_Try, bytes, tuple[int, ...]]] = []
+        self._size = 0
 
     def calm(self) -> bytes:
         """The roughness of the picture in front of the junk, as far as it is known."""
@@ -240,26 +272,34 @@ class _Window:
         end = self._front.ends[rows - 1] if rows else 0
         return self._base.calm + self._front.values[:end]
 
-    def collect(self, lengths: range, deadline: float) -> list[_Try]:
-        """Try every deletion and look a little ahead."""
+    def collect(
+        self, offsets: range, lengths: range, deadline: float, every: int = 1
+    ) -> list[_Try]:
+        """Try all deletions that start there, or every so many, and look a little ahead."""
         data, layout = self._data, self._layout
         decoder = self._base.decoder()
         rows, previous = bytearray(self._base.tail), self._base.previous
         values, last = b"", self._low
         ends: list[int] = []
+        steps: list[float] = []
         horizon = max(2 * layout.stride, _FIRST_LOOK)
         tries = []
-        for offset in range(self._low, self._high + 1):
+        number = 0
+        for offset in range(self._low, offsets.stop):
             if time.monotonic() > deadline:
                 break
             tail = bytes(rows)
-            for length in lengths:
+            for length in lengths if offset >= offsets.start else ():
                 if offset + length > len(data):
                     break
+                number += 1
+                if number % every:
+                    continue
                 if offset > self._low and data[offset - 1] == data[offset + length - 1]:
                     continue  # the same as the deletion one place earlier
-                ahead = self._unpack(decoder.copy(), tail, previous, offset + length, horizon)
-                tries.append(_Try(offset, length, tail, previous, len(ends), ahead))
+                attempt = _Try(offset, length, tail, previous, len(ends))
+                self._unpack(attempt, decoder.copy(), horizon)
+                tries.append(attempt)
             if not _extend(decoder, rows, data[offset : offset + 1], layout.stride):
                 break
             count = len(rows) // layout.stride
@@ -268,49 +308,57 @@ class _Window:
                 previous = matrix.crop((0, count, layout.stride - 1, count + 1)).tobytes()
                 values += roughness(matrix)
                 ends.append(len(values))
-                self._steps.append((offset + 1 - last) / _STEP)
+                steps.append((offset + 1 - last) / _STEP)
                 last = offset + 1
                 del rows[: count * layout.stride]
-        self._front = _Rows(values, tuple(ends))
+        self._judge()
+        if len(ends) > len(self._front.ends):
+            self._front, self._steps = _Rows(values, tuple(ends)), steps
         return tries
 
-    def _unpack(
-        self, decoder: "zlib._Decompress", tail: bytes, previous: bytes, start: int, horizon: int
-    ) -> _Rows:
-        """Judge what can be unpacked from the start on, up to the horizon."""
+    def _unpack(self, attempt: _Try, decoder: "zlib._Decompress", horizon: int) -> None:
+        """Unpack what follows the deletion, up to the horizon. It is judged later."""
         layout = self._layout
-        rows = bytearray(tail)
+        rows = bytearray(attempt.tail)
         ends = []
-        for place in range(start, len(self._data), _STEP):
+        for place in range(attempt.offset + attempt.length, len(self._data), _STEP):
             step = self._data[place : place + _STEP]
             fits = _extend(decoder, rows, step, layout.stride)
             ends.append(layout.judged(len(rows)))
-            if not fits or len(rows) >= len(tail) + horizon:
+            if not fits or len(rows) >= len(attempt.tail) + horizon:
                 break
-        return _Rows(judge(rows, previous, layout), tuple(ends))
+        self._waiting.append((attempt, bytes(rows), tuple(ends)))
+        self._size += len(rows)
+        if self._size >= _MOST_WAITING:
+            self._judge()
 
-    def look(self, attempt: _Try, horizon: int) -> None:
+    def _judge(self) -> None:
+        """Judge everything that was unpacked since the last time."""
+        rows = [(rows, attempt.previous) for attempt, rows, _ in self._waiting]
+        judged = judge_all(rows, self._layout)
+        for (attempt, _, ends), values in zip(self._waiting, judged, strict=True):
+            attempt.ahead = _Rows(values, ends)
+        self._waiting, self._size = [], 0
+
+    def look(self, attempts: Iterable[_Try], horizon: int, deadline: float) -> None:
         """Look further ahead."""
-        decoder = self._base.decoder()
-        decoder.decompress(self._data[self._low : attempt.offset])
-        start = attempt.offset + attempt.length
-        attempt.ahead = self._unpack(decoder, attempt.tail, attempt.previous, start, horizon)
+        for attempt in attempts:
+            if time.monotonic() > deadline:
+                break
+            decoder = self._base.decoder()
+            decoder.decompress(self._data[self._low : attempt.offset])
+            self._unpack(attempt, decoder, horizon)
+        self._judge()
 
-    def rate(self, tries: Iterable[_Try], model: CalmModel) -> None:
+    def rate(self, tries: Iterable[_Try], model: CalmModel, doubt: float) -> None:
         """How likely it is that the picture is calm for a while and noise after that."""
-        front = self._front.score(model, (0.0, 0.0), self._steps)
+        front = self._front.score(model, (0.0, doubt), self._steps)
         for attempt in tries:
             attempt.points = attempt.ahead.score(model, front[attempt.front])[-1][1]
 
     def nothing(self) -> _Try:
         """The attempt that deletes nothing."""
-        return _Try(self._low, 0, self._base.tail, self._base.previous, 0, _Rows())
-
-
-def _noise(tries: list[_Try]) -> bytes:
-    """What the picture looks like behind wrong deletions, which nearly all of them are."""
-    chosen = tries[:: max(1, len(tries) // _NOISE_SAMPLES)]
-    return b"".join(attempt.ahead.values[-_NOISE_LENGTH:] for attempt in chosen)
+        return _Try(self._low, 0, self._base.tail, self._base.previous, 0)
 
 
 def guesses(
@@ -319,19 +367,33 @@ def guesses(
     window: tuple[int, int],
     lengths: range,
     deadline: float,
+    part: tuple[int, int] | None = None,
+    doubt: float = 0.0,
 ) -> list[Guess]:
-    """The deletions inside the window that make the picture calmest, best first."""
+    """The deletions inside the window that make the picture calmest, best first.
+
+    With noise in front of the window, which the doubt tells, a deletion gains little
+    unless it calms more of the picture than that noise covers.
+
+    With a part of the window, only deletions that start there are tried. They get the
+    same gain as with the whole window, so that several processes can share the work.
+    """
     stretch = _Window(picture, data, window)
-    tries = stretch.collect(lengths, deadline)
-    model = CalmModel.learn(stretch.calm(), _noise(tries))
+    whole = range(window[0], window[1] + 1)
+    # A few attempts from everywhere show what the picture looks like behind wrong
+    # deletions, because nearly all of them are wrong.
+    some = stretch.collect(
+        whole, lengths, deadline, len(whole) * len(lengths) // _NOISE_SAMPLES + 1
+    )
+    noise = b"".join(attempt.ahead.values[-_NOISE_LENGTH:] for attempt in some)
+    model = CalmModel.learn(stretch.calm(), noise)
+    tries = stretch.collect(range(part[0], part[1] + 1) if part else whole, lengths, deadline)
     for horizon, least, share in _LOOKS:
-        stretch.rate(tries, model)
+        stretch.rate(tries, model, doubt)
         tries = nlargest(max(least, len(tries) // share), tries, key=lambda t: t.points)
-        for attempt in tries:
-            if time.monotonic() < deadline:
-                stretch.look(attempt, horizon)
+        stretch.look(tries, horizon, deadline)
     nothing = stretch.nothing()
-    stretch.look(nothing, _LOOKS[-1][0])
-    stretch.rate([nothing, *tries], model)
+    stretch.look([nothing], _LOOKS[-1][0], math.inf)
+    stretch.rate([nothing, *tries], model, doubt)
     tries.sort(key=lambda t: -t.points)
     return [Guess(t.offset, t.length, t.points - nothing.points) for t in tries]

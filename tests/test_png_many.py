@@ -96,3 +96,51 @@ def test_touching_deletions_become_one():
 def test_cost_prefers_calm_pictures_with_few_deletions():
     assert Task(((1, 2),), ((1,),), 100.0).cost < Task(((1, 2),), ((1,),), 50.0).cost
     assert Task(((1, 2),), ((1,),), 50.0).cost < Task(((1, 2), (5, 1)), ((1,), (5,)), 50.0).cost
+
+
+def test_exact_search_waits_when_much_is_left(monkeypatch):
+    """With 80 bytes too many there are hardly just two pieces, so the picture comes first."""
+    asked = []
+
+    def spy(*args, **options):
+        asked.append(args[1])
+        return iter(())
+
+    monkeypatch.setattr("needfix.formats.png_many.find_deletions", spy)
+    junk = bytes(range(60, 100))
+    long = problem(GOOD[:9000] + junk + GOOD[9000:15000] + junk + GOOD[15000:])
+    step = long.work(Task())
+    assert asked == [] and step.results == []
+    later = [(cost, task) for cost, task in step.tasks if task.only_finish]
+    assert len(later) == 1 and later[0][0] > min(cost for cost, _ in step.tasks)
+    long.work(later[0][1])
+    assert asked == [80]
+    short = problem(damage(5, 2)[0])
+    assert not any(task.only_finish for _, task in short.work(Task()).tasks)
+    assert len(asked) == 2
+
+
+def test_parts_of_a_window_give_the_guesses_of_the_whole():
+    body, _ = damage(7, 4)
+    whole, split = problem(body), problem(body)
+    split.parts = 4
+    first = min(whole.work(Task()).tasks, key=lambda item: item[0])[1]
+    pieces = [task for _, task in split.work(Task()).tasks if task.window == first.window]
+    pieces = [task for task in pieces if task.lengths == first.lengths]
+    assert len(pieces) == 4 and len({task.part for task in pieces}) == 4
+    alone = {task.deletions: task.points for _, task in whole.work(first).tasks}
+    together = {t.deletions: t.points for piece in pieces for _, t in split.work(piece).tasks}
+    best = sorted(alone, key=lambda deletions: -alone[deletions])[:6]
+    assert all(together[deletions] == pytest.approx(alone[deletions]) for deletions in best)
+
+
+def test_crc_finds_a_twin_that_is_not_the_likeliest_one():
+    """Nine deletions with twelve twins each cannot all be combined, the likely ones must be."""
+    body, junk = damage(5, 10)
+    twins = [tuple(dict.fromkeys((offset + k) for k in range(12))) for offset, _ in junk[:9]]
+    twins[3] = (junk[3][0] + 5, junk[3][0] + 9, *(o for o in twins[3] if o < junk[3][0] + 5))
+    deletions = tuple(
+        (choices[0], length) for choices, (_, length) in zip(twins, junk, strict=False)
+    )
+    step = problem(body).work(Task(deletions, tuple(twins)))
+    assert remove(body, step.results[0]) == GOOD

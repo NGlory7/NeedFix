@@ -18,7 +18,7 @@ from needfix.files import NeedFixError
 from needfix.formats.base import Outcome, Region, RepairResult
 from needfix.formats.png import SIGNATURE, analyze
 from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames, may_hold_chunk
-from needfix.formats.png_many import ManyPieces, near_to_far
+from needfix.formats.png_many import TWO_PIECES, ManyPieces, near_to_far
 from needfix.formats.png_picture import Layout
 from needfix.formats.png_stream import MAX_PIXELS, PIXEL_FORMATS, Header, StreamCheck, has_a_row
 from needfix.identify import SIGNATURES, FileType, match_signature
@@ -333,7 +333,7 @@ class _Attempt:
 
     def _search(self) -> Iterator[tuple[ChunkFix, StreamCheck]]:
         many = self._many_pieces()
-        yield from self._few_pieces(bool(many))
+        yield from self._few_pieces(many[1].surplus if many else None)
         if many is None:
             return
         frame, problem = many
@@ -368,13 +368,15 @@ class _Attempt:
             header, layout, self._front, body, surplus, b"IDAT", crc, self._settings.deadline
         )
 
-    def _few_pieces(self, may_be_many: bool) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+    def _few_pieces(self, surplus: int | None) -> Iterator[tuple[ChunkFix, StreamCheck]]:
+        """At most two pieces. With a surplus, the search by the picture comes afterwards."""
         raw, now, end = self._raw, time.monotonic(), self._settings.deadline
         deadline = patience = end
-        if may_be_many:  # leave time for the search by the picture
+        if surplus is not None:  # leave time for the search by the picture
             deadline = now + _EXACT_SHARE * (end - now)
             patience = max(now + _RARE_SHARE * (end - now), min(end, now + _SHORTEST_SEARCH))
-            deadline = max(deadline, patience)
+            if surplus > TWO_PIECES:  # there are hardly just two
+                deadline = patience
         body = raw[8:-4]
         starts, reach = [0], None
         streams = [self._stream]  # item i has unpacked body[:starts[i]]

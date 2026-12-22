@@ -6,7 +6,7 @@ import pytest
 from images import png, png_of_kind
 
 from needfix.formats import analyze
-from needfix.formats.png_picture import Layout
+from needfix.formats.png_picture import Layout, judge
 from needfix.formats.png_search import LENGTHS, Picture, find_alarms, guesses
 from needfix.formats.png_stream import Header
 from needfix.identify import FileType
@@ -37,24 +37,30 @@ def cut(data, offset, length):
 
 
 def test_windows_cover_the_first_junk():
-    hits = 0
+    hits = close = 0
     for seed in range(40):
         data, offset, _ = damaged(BODY, seed)
-        windows = find_alarms(Picture(LAYOUT), data).windows[:4]
-        hits += any(low <= offset <= high for low, high in windows)
-    assert hits >= 37
+        alarms = find_alarms(Picture(LAYOUT), data)
+        near, far = (
+            any(low <= offset <= high for low, high in windows[:4])
+            for windows in (alarms.windows, alarms.far_windows)
+        )
+        close += near
+        hits += near or far
+    assert hits >= 37 and close >= 28
 
 
 def test_true_deletion_is_among_the_first_guesses():
     hits = 0
-    for seed in range(8):
+    for seed in range(24):
         data, offset, length = damaged(BODY, seed)
-        windows = find_alarms(Picture(LAYOUT), data).windows
+        alarms = find_alarms(Picture(LAYOUT), data)
+        windows = alarms.windows + alarms.far_windows
         window = next((w for w in windows if w[0] <= offset <= w[1]), windows[0])
         found = guesses(Picture(LAYOUT), data, window, range(1, 21), time.monotonic() + 30)
         best = [cut(data, guess.offset, guess.length) for guess in found[:5]]
         hits += cut(data, offset, length) in best and found[0].gain > 0
-    assert hits >= 6
+    assert hits >= 16
 
 
 def test_guesses_are_sorted_and_inside_the_window():
@@ -113,3 +119,33 @@ def test_other_kinds_of_pictures(kind):
 def test_hopeless_data(data):
     for window in find_alarms(Picture(LAYOUT), data).windows:
         guesses(Picture(LAYOUT), data, window, range(1, 5), time.monotonic() + 5)
+
+
+def test_guesses_are_the_same_as_one_by_one(monkeypatch):
+    data, _, _ = damaged(BODY, 6)
+    window = find_alarms(Picture(LAYOUT), data).windows[0]
+    window = (window[1] - 250, window[1])
+    together = guesses(Picture(LAYOUT), data, window, range(1, 13), time.monotonic() + 60)
+
+    def one_by_one(attempts, layout):
+        return [judge(rows, previous, layout) for rows, previous in attempts]
+
+    monkeypatch.setattr("needfix.formats.png_search.judge_all", one_by_one)
+    single = guesses(Picture(LAYOUT), data, window, range(1, 13), time.monotonic() + 60)
+    assert together == single and len(together) > 20
+
+
+def test_noise_in_front_of_a_window_speaks_against_it():
+    """Behind the first junk everything is noise, so calm in there proves little."""
+    data, _, _ = damaged(BODY, 5)
+    window = find_alarms(Picture(LAYOUT), data).windows[0]
+    arguments = Picture(LAYOUT), data, window, range(1, 5), time.monotonic() + 30
+    free, doubted = guesses(*arguments), guesses(*arguments, doubt=500.0)
+    assert free[0].gain > 0.5 and doubted[0].gain < 0.01
+
+
+def test_later_windows_are_doubted_more():
+    data, offset, _ = damaged(BODY, 5, count=1)
+    alarms = find_alarms(Picture(LAYOUT), data[:offset] + bytes(range(1, 200)) + data[offset:])
+    doubts = [alarms.doubts[window] for window in sorted(alarms.windows)]
+    assert doubts[0] < 30 and all(doubt >= 0 for doubt in doubts)
