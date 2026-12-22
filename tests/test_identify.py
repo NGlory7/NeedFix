@@ -60,3 +60,15 @@ def test_candidates_are_sorted_by_score():
 @given(st.binary(max_size=2000))
 def test_never_crashes(data):
     identify(data)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A PNG file has IHDR, IDAT and IEND chunks.\n" * 20,
+        "JPEG files carry a JFIF or Exif header.\n" * 20,
+    ],
+)
+def test_text_about_a_format_is_not_that_format(text):
+    assert identify(text.encode()).best is None
+    assert identify(text.encode("utf-16")).best is None

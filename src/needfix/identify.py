@@ -111,7 +111,14 @@ class Identification:
 
 
 def _png_clues(data: bytes) -> dict[str, bool]:
-    return {name: name.encode() in data for name in ("IHDR", "IDAT", "IEND")}
+    # A bare name proves nothing: text about PNG files contains it too. Ask for the
+    # length before it, or the bytes that must follow it.
+    return {
+        "IHDR": re.search(rb"\x00\x0dIHDR|IHDR\0\0", data) is not None,
+        "IDAT": re.search(rb"\x00...IDAT|IDAT[\x08-\x78][\x01\x5e\x9c\xda]", data, re.S)
+        is not None,
+        "IEND": re.search(rb"\0\0\0\0IEND|IEND\xae\x42\x60\x82", data) is not None,
+    }
 
 
 def _jpeg_clues(data: bytes) -> dict[str, bool]:
