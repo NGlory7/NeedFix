@@ -72,6 +72,10 @@ Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
 | KISMİ | Görselin yalnızca bir kısmı açılıyor, çözülemeyen yerler listelenir | 1 |
 | BAŞARISIZ | Görselin hiçbir kısmı açılmıyor, dosya yazılmaz | 3 |
 
+Bir parçanın yanındaki uzun silme, hasarlı başka bir parçanın kalıntısını da götürebilir;
+örneğin cevabı taşıyan bir metni. Böyle bir durumda NeedFix yeri bildirir ve sonuca
+DOĞRULANDI demez.
+
 Görselin bitişinden sonraki veri çıktıya alınmaz, ama bilerek saklanmış olabileceği
 için yeri ve boyutu bildirilir. `--report R.json` her düzenlemeyi JSON olarak yazar,
 `--budget 120` 60 saniyeden uzun aramaya izin verir, `--jobs 4` işlem sayısını sınırlar.
@@ -135,15 +139,15 @@ geri gelen dosyalar sayıldı:
 | Dosya başına çöp | Rastgele bayt | Tek bayt tekrarı | Desen tekrarı | Yanlış doğrulanan |
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
-| 2 | 100/100 | 100/100 | 100/100 | 0 |
-| 3 | 19/25 | 13/25 | 16/25 | 0 |
+| 2 | 99/100 | 98/100 | 100/100 | 0 |
+| 3 | 19/25 | 11/25 | 16/25 | 0 |
 | 4 | 4/10 | 7/10 | 3/10 | 0 |
 | 6 | 1/10 | 2/10 | 0/10 | 0 |
-| 10 | 0/10 | 1/10 | 1/10 | 0 |
+| 10 | 0/10 | 0/10 | 0/10 | 0 |
 
-Üç ve daha çok çöp, daha az dosyayla, dosya başına tek işlem ve 60 saniyeyle ölçüldü;
-`repair` en fazla 8 işlem kullanır. Aramanın ayarları aynı klasördeki dosyalarla seçildi,
-bu yüzden başka görsellerde daha düşük oran beklenmelidir.
+Her dosyaya tek işlem ve 60 saniye verildi; `repair` en fazla 8 işlem kullanır. İki çöpte
+çözülemeyen üç dosya, 1,7-1,9 MB'lık tek parçalardır. Aramanın ayarları aynı klasördeki
+dosyalarla seçildi, bu yüzden başka görsellerde daha düşük oran beklenmelidir.
 
 ### Ölçülen tanıma başarısı
 

@@ -236,14 +236,14 @@ Girdi güvenilmeyen dosyadır.
 | PNG, parça başına tek ekleme, birebir geri gelme | ≥ %99 |
 | PNG, aynı IDAT'ta 2 ekleme, birebir geri gelme | ≥ %99 |
 | PNG, aynı IDAT'ta 3 ekleme, birebir geri gelme | ≥ %60 |
-| PNG, 10 dağınık ekleme, birebir geri gelme | Hedef yok; ölçülen 2/30 |
+| PNG, 10 dağınık ekleme, birebir geri gelme | Hedef yok; ölçülen 0/30 |
 | Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
 
 **Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit; böylece sonuçlar tekrar üretilebilir. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür.
 
 İlk ikisi vazgeçilmezdir. Ötekiler tahmindir; ölçümden sonra gerekçesiyle güncellenebilir.
 
-**Faz 4 sonunda ölçülen** (dosya başına tek işlem, 60 sn): aynı IDAT'ta 1 ve 2 ekleme 300/300, 3 ekleme 48/75, 4 ekleme 14/30, 6 ekleme 3/30, 10 ekleme 2/30; yanlış DOĞRULANDI 0. Başlangıçtaki "10 eklemede %80" hedefinden vazgeçildi: her eklemenin yeri resimden tahmin ediliyor ve tahminler ancak hepsi doğru olunca kanıtlanabiliyor, bu yüzden başarı her eklemeyle katlanarak düşüyor. Kalan yerler ekranda (Faz 7) kullanıcıya sorulacak.
+**Faz 4 sonunda ölçülen** (dosya başına tek işlem, 60 sn): dosyada 1 ekleme 300/300, 2 ekleme 297/300, 3 ekleme 46/75, 4 ekleme 14/30, 6 ekleme 3/30, 10 ekleme 0/30; yanlış DOĞRULANDI 0. Başlangıçtaki "10 eklemede %80" hedefinden vazgeçildi: her eklemenin yeri resimden tahmin ediliyor ve tahminler ancak hepsi doğru olunca kanıtlanabiliyor, bu yüzden başarı her eklemeyle katlanarak düşüyor. Kalan yerler ekranda (Faz 7) kullanıcıya sorulacak.
 
 ## 12. Fazlar
 

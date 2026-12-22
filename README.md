@@ -77,6 +77,10 @@ result (`Sonuç`) is one of these:
 | KISMİ (partial) | Only a part of the picture opens; the unsolved places are listed | 1 |
 | BAŞARISIZ (failed) | Nothing of the picture opens; no file is written | 3 |
 
+A long deletion next to a chunk may take the remains of another damaged chunk with it,
+such as a text that holds the answer. NeedFix then reports the place and does not call
+the result verified.
+
 Data behind the end of the picture is not copied, but its place and size are reported,
 because it may be hidden there on purpose. `--report R.json` writes every single edit
 as JSON, `--budget 120` allows a longer search than 60 seconds, and `--jobs 4` limits
@@ -143,14 +147,14 @@ that came back byte for byte:
 | Insertions per file | Random bytes | One byte repeated | Pattern repeated | Wrongly verified |
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
-| 2 | 100/100 | 100/100 | 100/100 | 0 |
-| 3 | 19/25 | 13/25 | 16/25 | 0 |
+| 2 | 99/100 | 98/100 | 100/100 | 0 |
+| 3 | 19/25 | 11/25 | 16/25 | 0 |
 | 4 | 4/10 | 7/10 | 3/10 | 0 |
 | 6 | 1/10 | 2/10 | 0/10 | 0 |
-| 10 | 0/10 | 1/10 | 1/10 | 0 |
+| 10 | 0/10 | 0/10 | 0/10 | 0 |
 
-Three and more insertions were measured with fewer files, one process and 60 seconds for
-each file; `repair` uses up to 8 processes. The settings of the search were chosen with
+Every file got one process and 60 seconds; `repair` uses up to 8 processes. The three
+failures with two insertions are single chunks of 1.7 to 1.9 MB. The settings of the search were chosen with
 files from the same folder, so expect less on other pictures.
 
 ### Measured recognition
