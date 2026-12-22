@@ -63,7 +63,7 @@ Tür      : PNG (imza 7/8, 1 bayt değişmiş veya eksik)
 Parçalar : 1/3 sağlam
 
   0x00000000  imza        bozuk, fazlalık bilinmiyor
-  0x00000008  IHDR        bozuk, fazlalık bilinmiyor
+  0x00000008  IHDR        bozuk, baytlar değişmiş
   0x00000021  IDAT #1     bozuk, 74 fazla bayt
 
 Önce bakılacak yerler (kanıt değil, ipucu):
@@ -76,8 +76,12 @@ code is 0 when everything is healthy, 1 when it is not or cannot be checked, and
 3 when the type is not recognised. JPEG, GIF and BMP are recognised, but their
 structure is not checked yet.
 
-Known limit: when junk splits the name of a chunk, that chunk is counted as part
-of the one before it, so the reported surplus is too large.
+Known limits:
+
+- A chunk whose name is split by junk is shown as `tanınmayan` (unknown). If the
+  chunk before it is damaged too, both are shown as one and the surplus is too large.
+- Only the order of the header chunk and the checksums are verified, not the picture
+  itself. A PNG with a whole `IDAT` chunk missing is still reported as healthy.
 
 `needfix corrupt FILE --seed N` damages a healthy file on purpose. It writes
 `<name>.corrupt` without an image extension, plus a `.truth.json` file that
@@ -97,11 +101,12 @@ Images of 5 KB to 2 MB below `C:/Windows/SystemApps` on one Windows 11 machine,
 |---|---|---|---|---|
 | PNG | 493 | 493/493 | 493/493 | 493/493 |
 | JPEG | 20 | 20/20 | 20/20 | 20/20 |
-| GIF | 8 | 8/8 | 8/8 | 7/8 |
+| GIF | 8 | 8/8 | 8/8 | 8/8 |
 | BMP | 1 | 1/1 | 1/1 | 1/1 |
 
 This measures type recognition, not repair, and comes from a single source of
-images. An icon or archive that starts with a whole PNG is reported as PNG.
+images. ZIP, PDF, MP3, icon and similar files are not mistaken for an image inside
+them, but an unknown kind of container that starts with a whole image can be.
 
 ## Develop
 

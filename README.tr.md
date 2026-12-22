@@ -61,7 +61,7 @@ Tür      : PNG (imza 7/8, 1 bayt değişmiş veya eksik)
 Parçalar : 1/3 sağlam
 
   0x00000000  imza        bozuk, fazlalık bilinmiyor
-  0x00000008  IHDR        bozuk, fazlalık bilinmiyor
+  0x00000008  IHDR        bozuk, baytlar değişmiş
   0x00000021  IDAT #1     bozuk, 74 fazla bayt
 
 Önce bakılacak yerler (kanıt değil, ipucu):
@@ -73,8 +73,12 @@ Bozuk parçalardaki tekrar eden baytlar ipucu olarak listelenir, kanıt sayılma
 Çıkış kodu her şey sağlamsa 0, bozuksa veya denetlenemiyorsa 1, tür tanınmazsa 3
 olur. JPEG, GIF ve BMP tanınır, ama yapıları henüz denetlenmez.
 
-Bilinen sınır: Çöp bir parçanın adını ortadan bölerse o parça bir öncekinin
-devamı sayılır ve bildirilen fazlalık olduğundan büyük çıkar.
+Bilinen sınırlar:
+
+- Adı çöple ortadan bölünen parça `tanınmayan` olarak görünür. Ondan önceki parça da
+  bozuksa ikisi tek parça sayılır ve fazlalık olduğundan büyük çıkar.
+- Yalnızca başlık parçasının yeri ve sağlama toplamları denetlenir, görselin kendisi
+  denetlenmez. Bir `IDAT` parçası tamamen silinmiş PNG hâlâ sağlam görünür.
 
 `needfix corrupt DOSYA --seed N`, sağlam bir dosyayı bilerek bozar. Görsel
 uzantısı olmayan `<ad>.corrupt` dosyasını ve yapılan her değişikliği kaydeden
@@ -93,11 +97,12 @@ arası görseller, 2026-12-22, seed 1:
 |---|---|---|---|---|
 | PNG | 493 | 493/493 | 493/493 | 493/493 |
 | JPEG | 20 | 20/20 | 20/20 | 20/20 |
-| GIF | 8 | 8/8 | 8/8 | 7/8 |
+| GIF | 8 | 8/8 | 8/8 | 8/8 |
 | BMP | 1 | 1/1 | 1/1 | 1/1 |
 
-Bu, onarımı değil tür tanımayı ölçer ve görseller tek kaynaktan gelir. Başında
-bütün bir PNG bulunan simge veya arşiv dosyası PNG olarak bildirilir.
+Bu, onarımı değil tür tanımayı ölçer ve görseller tek kaynaktan gelir. ZIP, PDF,
+MP3, simge ve benzeri dosyalar içlerindeki görselle karıştırılmaz, ama başında bütün
+bir görsel bulunan, tanınmayan türde bir dosya karıştırılabilir.
 
 ## Geliştirme
 
