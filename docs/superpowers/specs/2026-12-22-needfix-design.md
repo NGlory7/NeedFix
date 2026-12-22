@@ -60,7 +60,7 @@ Bir Windows 11 kurulumundaki sağlam sistem görsellerinde tek kullanımlık bir
 
 CRC denemesi 200 KB altındaki parçalarda, 1–40 baytlık rastgele eklemelerle yapıldı. Fark edilme denemesinde sıkıştırılmış verisi 3–150 KB olan dosyaların ilk yarısına bir `00` dizisi veya `EF BF BD` deseni eklendi.
 
-**Sonradan denendi (Faz 4 öncesi):** Aynı sıkıştırılmış veride iki ekleme yalnızca CRC ile çözüldü (364/364). Üç eklemede yaklaşık yarısı, on eklemede hiçbiri çözülmedi (0/7, küçük örneklem). Ayrıntılar ve bu yüzden önerilen tasarım değişiklikleri [PNG onarım planında](../plans/2026-12-22-needfix-png-repair.md); öneriler plan onaylanınca buraya işlenir.
+**Sonradan denendi (Faz 4 öncesi):** Aynı sıkıştırılmış veride iki ekleme yalnızca CRC ile çözüldü (364/364). Üç eklemede yaklaşık yarısı, on eklemede hiçbiri çözülmedi (0/7, küçük örneklem). Ayrıntılar [PNG onarım planında](../plans/2026-12-22-needfix-png-repair.md). Bu yüzden 9, 11 ve 12. bölümler 2026-12-22'de kullanıcının onayıyla değiştirildi.
 
 ## 5. Yaklaşımlar
 
@@ -212,7 +212,7 @@ tests/
 
 Her format aynı arayüzü sağlar: başlığı onar, yapıyı çıkar, aday dizisini değerlendir, sonucu doğrula. `search.py` formatı bilmez, `formats/` komut satırını ve ekranı bilmez.
 
-**Teknoloji:** Python 3.12+. Onarım mantığı standart kütüphaneyle yazılır. Pillow zorunlu bağımlılıktır, ama yalnızca bağımsız son doğrulama ve önizleme için kullanılır. Flask yalnızca ekran içindir ve isteğe bağlı kurulur (`needfix[ui]`). Sayfa düz JavaScript'tir, derleme adımı yoktur.
+**Teknoloji:** Python 3.12+. Onarım mantığı standart kütüphaneyle yazılır. Pillow zorunlu bağımlılıktır, bağımsız son doğrulama, önizleme ve PNG aramasında resmin sakinliğini ölçmek için kullanılır. Flask yalnızca ekran içindir ve isteğe bağlı kurulur (`needfix[ui]`). Sayfa düz JavaScript'tir, derleme adımı yoktur.
 
 ## 10. Hata durumları ve güvenlik
 
@@ -234,12 +234,14 @@ Girdi güvenilmeyen dosyadır.
 |---|---|
 | Yanlış sonuca DOĞRULANDI denmesi | 0 |
 | PNG, parça başına tek ekleme, birebir geri gelme | ≥ %99 |
-| PNG, 10 dağınık ekleme, birebir geri gelme | ≥ %80 |
+| PNG, aynı IDAT'ta 2 ekleme, birebir geri gelme | ≥ %99 |
+| PNG, aynı IDAT'ta 3 ekleme, birebir geri gelme | ≥ %60 |
+| PNG, 10 dağınık ekleme, birebir geri gelme | Faz 4'ün sonunda ölçülüp yazılır |
 | Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
 
 **Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit; böylece sonuçlar tekrar üretilebilir. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür.
 
-İlk ikisi vazgeçilmezdir. Son ikisi tahmindir; ilk ölçümden sonra gerekçesiyle güncellenebilir.
+İlk ikisi vazgeçilmezdir. Ötekiler tahmindir; ölçümden sonra gerekçesiyle güncellenebilir.
 
 ## 12. Fazlar
 
@@ -251,10 +253,11 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 1 | Tür tanıma, `identify` | v0.2.0 |
 | 2 | `corrupt` ve ölçüm altyapısı | v0.3.0 |
 | 3 | Düzenleme listesi, aday bulma, rapor, `scan` | v0.4.0 |
-| 4 | PNG onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
-| 5 | JPEG onarımı | v0.6.0 |
-| 6 | GIF ve BMP onarımı | v0.7.0 |
-| 7 | Ekran, `ui` | v0.8.0 |
+| 4a | PNG'nin kesin onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
+| 4b | PNG'de resme bakarak çok sayıda çöpü ayıklama | v0.6.0 |
+| 5 | JPEG onarımı | v0.7.0 |
+| 6 | GIF ve BMP onarımı | v0.8.0 |
+| 7 | Ekran, `ui` | v0.9.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler
