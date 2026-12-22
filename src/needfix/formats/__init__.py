@@ -1,14 +1,24 @@
 """Knowledge about individual file formats."""
 
-from needfix.formats import png
-from needfix.formats.base import Region, Structure
+from needfix.formats import png, png_repair
+from needfix.formats.base import Outcome, Region, RepairResult, Structure
 from needfix.identify import FileType
 
-__all__ = ["Region", "Structure", "analyze"]
+__all__ = ["Outcome", "Region", "RepairResult", "Structure", "analyze", "repair"]
 
 
 def analyze(file_type: FileType, data: bytes) -> Structure | None:
     """Map the structure of a file, or return None when the type is not supported yet."""
     if file_type is FileType.PNG:
         return png.analyze(data)
+    return None
+
+
+def repair(file_type: FileType, data: bytes, deadline: float) -> RepairResult | None:
+    """Repair a file until the deadline, or return None when the type is not supported yet.
+
+    The deadline is a value of `time.monotonic()`.
+    """
+    if file_type is FileType.PNG:
+        return png_repair.repair(data, deadline)
     return None

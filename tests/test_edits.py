@@ -1,6 +1,6 @@
 import pytest
 
-from needfix.edits import Edit, EditConflictError, EditState, Evidence, apply_edits
+from needfix.edits import Edit, EditConflictError, EditState, Evidence, apply_edits, rewrite
 
 
 def delete(offset, length, evidence=Evidence.CERTAIN):
@@ -60,3 +60,13 @@ def test_insert_goes_before_a_delete_at_the_same_offset():
 def test_conflicts_are_rejected(edits):
     with pytest.raises(EditConflictError):
         apply_edits(b"abcdef", edits)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [(b"", b"abc"), (b"abc", b""), (b"xaybzc", b"abc"), (b"aXc", b"abc"), (b"a", b"a")],
+)
+def test_rewrite_gives_the_new_bytes(old, new):
+    edits = rewrite(old, new, "why", Evidence.CERTAIN)
+    assert apply_edits(old, edits) == new
+    assert (edits == ()) == (old == new)

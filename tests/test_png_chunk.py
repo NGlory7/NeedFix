@@ -119,3 +119,9 @@ def test_first_frame_is_the_undamaged_one():
     raw = insert(CHUNK, (50, JUNK), (90, JUNK), (300, JUNK))
     frame = next(frames(raw, b"tEXt"))
     assert (frame.name, frame.length, frame.body, frame.edits) == (b"tEXt", 408, 8, ())
+
+
+@pytest.mark.parametrize("front", [b"\x44\x55" + CHUNK[2:4], b"\0\0" + JUNK, JUNK + CHUNK[:4]])
+def test_damaged_length_and_junk_behind_the_chunk(front):
+    raw = front + CHUNK[4:] + b"\0\0\0\x91\x92"
+    assert apply_edits(raw, fixes(raw)[0].edits) == CHUNK

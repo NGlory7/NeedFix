@@ -4,7 +4,7 @@ import zlib
 
 import pytest
 
-from needfix.crc import find_deletions, remove
+from needfix.crc import find_deletions, find_end, remove
 
 PREFIX = zlib.crc32(b"IDAT")
 
@@ -73,3 +73,13 @@ def test_deadline_in_the_past_returns_quickly():
     start = time.monotonic()
     find_deletions(data, 800, PREFIX, zlib.crc32(good, PREFIX), deadline=start)
     assert time.monotonic() - start < 2
+
+
+def test_end_of_data_is_found_by_its_crc():
+    good = random.Random(7).randbytes(900)
+    stored = zlib.crc32(good, PREFIX).to_bytes(4)
+    assert find_end(good + stored + b"junk", PREFIX) == 900
+    assert find_end(good + stored, PREFIX) == 900
+    assert find_end(good, PREFIX) is None
+    assert find_end(b"", PREFIX) is None
+    assert find_end(PREFIX.to_bytes(4), PREFIX) == 0

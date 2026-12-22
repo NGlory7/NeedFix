@@ -4,6 +4,7 @@ Offsets always refer to the original data, so edits can be reported, undone and
 reordered without recalculating anything.
 """
 
+import difflib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -64,6 +65,23 @@ def _first_state(evidence: Evidence) -> EditState:
     if evidence is Evidence.UNCERTAIN:
         return EditState.SUGGESTED
     return EditState.APPLIED
+
+
+def rewrite(old: bytes, new: bytes, reason: str, evidence: Evidence) -> tuple[Edit, ...]:
+    """The few small edits that turn `old` into `new`. Bytes that are left over are "junk"."""
+    edits = []
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for kind, a, a_end, b, b_end in matcher.get_opcodes():
+        if kind == "equal":
+            continue
+        common = min(a_end - a, b_end - b)
+        if common:
+            edits.append(Edit.replace(a, new[b : b + common], reason, evidence))
+        if a_end - a > common:
+            edits.append(Edit.delete(a + common, a_end - a - common, "junk", evidence))
+        elif b_end - b > common:
+            edits.append(Edit.insert(a_end, new[b + common : b_end], reason, evidence))
+    return tuple(edits)
 
 
 def apply_edits(source: bytes, edits: Iterable[Edit]) -> bytes:

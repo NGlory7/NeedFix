@@ -1,0 +1,249 @@
+import io
+import random
+import struct
+import time
+import tracemalloc
+import zlib
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from images import KINDS, chunk, png, png_of_kind
+from PIL import Image
+
+from needfix.corrupt import CorruptionOptions, corrupt
+from needfix.edits import Evidence, apply_edits
+from needfix.files import NeedFixError
+from needfix.formats import analyze
+from needfix.formats import repair as repair_any
+from needfix.formats.base import Outcome
+from needfix.formats.png_repair import signature_edits, verify
+from needfix.identify import FileType
+
+SIG = b"\x89PNG\r\n\x1a\n"
+JUNK = b"\x9d\x5a\x11\x7e\xc3"
+ONE_IDAT = png(idat_size=10**9)
+
+
+def repair(data, seconds=20):
+    result = repair_any(FileType.PNG, data, time.monotonic() + seconds)
+    assert result is not None
+    assert apply_edits(data, result.edits) == result.data
+    return result
+
+
+def region(data, label):
+    return next(r for r in analyze(FileType.PNG, data).regions if r.label == label)
+
+
+def insert(data, *places):
+    for offset, junk in sorted(places, reverse=True):
+        data = data[:offset] + junk + data[offset:]
+    return data
+
+
+def pixels(data):
+    with Image.open(io.BytesIO(data)) as image:
+        return image.size, image.mode, image.tobytes()
+
+
+def assert_exact(data, original):
+    result = repair(data)
+    assert result.data == original
+    assert result.outcome is Outcome.VERIFIED and result.unsolved == ()
+    assert result.checks_passed == result.checks_total > 0
+    return result
+
+
+@pytest.mark.parametrize(
+    "head",
+    [SIG, b"", SIG[2:], b"\0" + SIG[1:], SIG[:3] + JUNK + SIG[3:], bytes(8), b"junk" + SIG]
+    + [bytes(3000), bytes(2000) + SIG],
+)
+def test_signature_is_restored(head):
+    edits = signature_edits(head)
+    assert apply_edits(head, edits) == SIG
+    assert (edits == ()) == (head == SIG)
+
+
+def test_healthy_file_needs_no_edit():
+    for data in (png(), ONE_IDAT, *map(png_of_kind, KINDS)):
+        assert assert_exact(data, data).edits == ()
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_one_piece_per_chunk_comes_back_exactly(seed):
+    rng = random.Random(seed)
+    original = png(seed=seed % 3)
+    regions = [r for r in analyze(FileType.PNG, original).regions if r.label != "signature"]
+    places = [
+        (r.offset + rng.randrange(r.length), rng.randbytes(rng.randint(4, 20))) for r in regions
+    ]
+    damaged = insert(original, *places)
+    options = CorruptionOptions(seed=seed, insertions=0, damage_header=True)
+    assert_exact(corrupt(damaged, options).data, original)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_two_pieces_in_one_large_idat(seed):
+    damaged = corrupt(ONE_IDAT, CorruptionOptions(seed=seed, insertions=2, damage_header=True))
+    assert_exact(damaged.data, ONE_IDAT)
+
+
+def test_every_edit_is_certain_in_a_verified_file():
+    result = repair(insert(png(), (500, JUNK), (3000, JUNK)))
+    assert {e.evidence for e in result.edits} == {Evidence.CERTAIN}
+
+
+def test_trailing_data_is_removed_and_reported():
+    hidden = random.Random(1).randbytes(512)
+    result = assert_exact(png() + hidden, png())
+    (edit,) = result.edits
+    assert (edit.reason, edit.offset, edit.length) == ("trailing", len(png()), 512)
+
+
+@pytest.mark.parametrize("offset", [2, 5, 11])
+def test_junk_in_the_name_of_ihdr(offset):
+    assert_exact(insert(png(), (8 + offset, JUNK)), png())
+
+
+def test_changed_name_of_ihdr():
+    assert_exact(png().replace(b"IHDR", b"IHD\x01"), png())
+
+
+def test_wrong_size_in_ihdr_is_found():
+    for idat_size in (2048, 10**9):
+        original = png(idat_size=idat_size)
+        assert_exact(original[:16] + bytes(8) + original[24:], original)
+
+
+def test_two_changed_bytes_in_ihdr_are_found():
+    data = bytearray(png())
+    data[19] ^= 0x41
+    data[25] ^= 0x04
+    assert_exact(bytes(data), png())
+
+
+def test_overwritten_crc_of_ihdr_only_opens():
+    result = repair(png()[:29] + b"\x01\x02\x03\x04" + png()[33:])
+    assert result.data == png() and result.outcome is Outcome.OPENS
+
+
+def test_missing_iend_is_added():
+    assert_exact(png()[:-12], png())
+
+
+def test_changed_name_of_iend():
+    assert_exact(png()[:-8] + b"IE\0D" + png()[-4:], png())
+
+
+def test_overwritten_crc_of_an_idat_is_rewritten():
+    r = region(png(), "IDAT #2")
+    end = r.offset + r.length
+    assert_exact(png()[: end - 4] + b"\x01\x02\x03\x04" + png()[end:], png())
+
+
+def test_solvable_text_chunk():
+    original = png(extra=[(b"tEXt", b"Comment\0needfix" * 9)])
+    r = region(original, "tEXt")
+    assert_exact(insert(original, (r.offset + 40, JUNK), (r.offset + 90, JUNK)), original)
+
+
+def test_unsolvable_text_chunk_is_left_out():
+    original = png(extra=[(b"tEXt", b"Comment\0needfix" * 9)])
+    r = region(original, "tEXt")
+    result = repair(original[: r.offset + 40] + b"\x01\x02\x03" + original[r.offset + 43 :])
+    assert result.outcome is Outcome.OPENS
+    assert pixels(result.data) == pixels(original) and b"tEXt" not in result.data
+    assert [e.evidence for e in result.edits] == [Evidence.PROBABLE]
+
+
+def test_overwritten_pixels_are_partial():
+    r = region(ONE_IDAT, "IDAT #1")
+    middle = r.offset + r.length // 2
+    result = repair(ONE_IDAT[:middle] + bytes(40) + ONE_IDAT[middle + 40 :], seconds=5)
+    assert result.outcome is Outcome.PARTIAL
+    assert [u.label for u in result.unsolved] == ["IDAT #1"]
+    assert result.checks_passed < result.checks_total
+
+
+def test_cut_file_is_partial():
+    result = repair(ONE_IDAT[: len(ONE_IDAT) // 2], seconds=5)
+    assert result.outcome is Outcome.PARTIAL and result.data.endswith(b"IEND\xaeB`\x82")
+
+
+@pytest.mark.parametrize("data", [b"", b"IDAT", SIG, bytes(5000), b"hello world" * 50])
+def test_hopeless_files_fail(data):
+    assert repair(data, seconds=5).outcome is Outcome.FAILED
+
+
+def test_huge_dimensions_are_refused_before_decoding():
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 60000, 60000, 8, 6, 0, 0, 0))
+    data = SIG + ihdr + chunk(b"IDAT", zlib.compress(bytes(10_000_000))) + chunk(b"IEND", b"")
+    tracemalloc.start()
+    with pytest.raises(NeedFixError, match="megapiksel"):
+        repair(data)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 50_000_000
+
+
+def test_right_checksums_but_wrong_picture_size_is_not_verified():
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 160, 121, 8, 2, 0, 0, 0))
+    data = SIG + ihdr + png()[33:]
+    outcome, passed, total = verify(data)
+    assert outcome is Outcome.PARTIAL and passed == total
+    assert repair(data).outcome is Outcome.PARTIAL
+
+
+def test_wrong_adler_is_not_verified():
+    r = region(ONE_IDAT, "IDAT #1")
+    content = bytearray(ONE_IDAT[r.offset + 8 : r.offset + r.length - 4])
+    content[-1] ^= 1
+    data = ONE_IDAT[: r.offset] + chunk(b"IDAT", bytes(content)) + chunk(b"IEND", b"")
+    outcome, passed, total = verify(data)
+    assert outcome is Outcome.PARTIAL and passed == total - 1
+
+
+def test_order_of_chunks_matters():
+    ihdr, rest = png()[8:33], png()[33:-12]
+    assert verify(SIG + rest + ihdr + png()[-12:])[0] is not Outcome.VERIFIED
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("idat_size", [700, 10**9])
+def test_other_kinds_of_pictures(kind, idat_size):
+    original = png_of_kind(kind, idat_size=idat_size)
+    pixels(original)  # the generator makes valid files
+    r = region(original, "IDAT #1")
+    places = [(r.offset + 150, JUNK), (20, JUNK), (r.offset + 400, b"\x01\x02")]
+    assert_exact(insert(original, *places), original)
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.data())
+def test_never_claims_a_wrong_result(data):
+    original = png(width=40, height=30, idat_size=data.draw(st.sampled_from([300, 10**9])))
+    damaged = bytearray(original)
+    for _ in range(data.draw(st.integers(1, 5))):
+        at = data.draw(st.integers(0, len(damaged)))
+        junk = data.draw(st.binary(min_size=1, max_size=12))
+        kind = data.draw(st.sampled_from(["insert", "overwrite", "cut"]))
+        length = 0 if kind == "insert" else len(junk)
+        damaged[at : at + length] = b"" if kind == "cut" else junk
+    result = repair(bytes(damaged), seconds=3)
+    if result.outcome is Outcome.VERIFIED:
+        assert pixels(result.data) == pixels(original)
+
+
+def test_input_is_not_kept_when_nothing_can_be_done():
+    assert repair_any(FileType.JPEG, b"\xff\xd8\xff", time.monotonic() + 1) is None
+
+
+@pytest.mark.parametrize("label", ["IDAT #4", "IEND"])
+def test_split_name_behind_a_damaged_chunk(label):
+    original = png()
+    regions = analyze(FileType.PNG, original).regions
+    index = next(i for i, r in enumerate(regions) if r.label == label)
+    before, split = regions[index - 1], regions[index]
+    assert_exact(insert(original, (before.offset + 60, JUNK), (split.offset + 6, JUNK)), original)

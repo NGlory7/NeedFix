@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from needfix.candidates import RepeatHint
-from needfix.formats import Region
+from needfix.formats.base import Region
 from needfix.identify import FileType, Identification, SignatureMatch
 
 DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır ve hasarın yerini bulur."
@@ -72,6 +72,13 @@ def too_large(path: Path, max_bytes: int) -> str:
 
 def too_much_junk(max_bytes: int) -> str:
     return f"Eklenecek çöp toplamı {max_bytes / 1024 / 1024:g} MB sınırını aşıyor."
+
+
+def too_many_pixels(width: int, height: int, limit: int) -> str:
+    return (
+        f"Görsel çok büyük: {width}x{height}. Sınır {limit // 1_000_000} megapiksel; "
+        "böylece küçük bir dosya belleği dolduramaz."
+    )
 
 
 def cannot_read(path: Path, error: OSError) -> str:

@@ -151,6 +151,16 @@ def _two_pieces(
     return found
 
 
+def find_end(data: bytes, prefix_crc: int) -> int | None:
+    """The first place where the next four bytes are the CRC of everything before them."""
+    state = prefix_crc ^ _ONES
+    for end in range(len(data) - 3):
+        if state ^ _ONES == int.from_bytes(data[end : end + 4]):
+            return end
+        state = _up(state ^ data[end])
+    return None
+
+
 def find_deletions(
     data: bytes,
     surplus: int,

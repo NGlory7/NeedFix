@@ -68,3 +68,42 @@ SAMPLES: dict[FileType, Callable[..., bytes]] = {
     FileType.GIF: gif,
     FileType.BMP: bmp,
 }
+
+_ADAM7 = (
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+)
+KINDS = {
+    # name: depth, colour type, interlaced
+    "palette": (8, 3, 0),
+    "one-bit": (1, 0, 0),
+    "sixteen-bit": (16, 2, 0),
+    "grey-alpha": (8, 4, 0),
+    "interlaced": (8, 2, 1),
+}
+
+
+def png_of_kind(kind: str, width: int = 90, height: int = 70, idat_size: int = 10**9) -> bytes:
+    """A smooth picture in one of the less common kinds of PNG."""
+    depth, colour, interlaced = KINDS[kind]
+    bits = depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+    noise = random.Random(kind)
+    rows = b""
+    for x0, y0, dx, dy in _ADAM7 if interlaced else ((0, 0, 1, 1),):
+        size = (-(-(width - x0) // dx) * bits + 7) // 8
+        for y in range(y0, height, dy):
+            rows += b"\0" + bytes((x // 4 + y + noise.randrange(6)) % 256 for x in range(size))
+    packed = zlib.compress(rows)
+    palette = [(b"PLTE", bytes(i for i in range(256) for _ in range(3)))] if colour == 3 else []
+    chunks = [
+        (b"IHDR", struct.pack(">IIBBBBB", width, height, depth, colour, 0, 0, interlaced)),
+        *palette,
+        *((b"IDAT", packed[i : i + idat_size]) for i in range(0, len(packed), idat_size)),
+        (b"IEND", b""),
+    ]
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(name, data) for name, data in chunks)

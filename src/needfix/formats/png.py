@@ -10,7 +10,7 @@ from bisect import bisect_left
 from needfix.formats.base import Region, Structure
 from needfix.identify import SIGNATURES, FileType, match_signature
 
-_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _OVERHEAD = 12  # length, name and CRC
 _IHDR_LENGTH = 13
 CHUNK_NAMES = (
@@ -96,10 +96,10 @@ class _Chunks:
 
 
 def _signature_region(data: bytes, length: int) -> Region:
-    if data[:length] == _SIGNATURE:
+    if data[:length] == SIGNATURE:
         return Region("signature", 0, length, True, 0)
     match = match_signature(data[:length], SIGNATURES[FileType.PNG][0])
-    surplus = length - len(_SIGNATURE) if match.matched == match.expected else None
+    surplus = length - len(SIGNATURE) if match.matched == match.expected else None
     return Region("signature", 0, length, False, surplus)
 
 
@@ -154,12 +154,12 @@ def _chunk_regions(data: bytes, chunks: _Chunks, begin: int, start: int) -> list
 def analyze(data: bytes) -> Structure:
     """Split the file into its signature, its chunks and anything after the end."""
     chunks = _Chunks(data)
-    first = chunks.next(0, len(_SIGNATURE))
+    first = chunks.next(0, len(SIGNATURE))
     if first is None:
         return Structure(FileType.PNG, (_signature_region(data, len(data)),), False)
     # After an intact signature, junk belongs to the first chunk.
-    intact = data.startswith(_SIGNATURE) and first >= len(_SIGNATURE)
-    begin = len(_SIGNATURE) if intact else first
+    intact = data.startswith(SIGNATURE) and first >= len(SIGNATURE)
+    begin = len(SIGNATURE) if intact else first
     regions = (_signature_region(data, begin), *_chunk_regions(data, chunks, begin, first))
     labels = [r.label for r in regions if r.label not in ("signature", "unknown")]
     complete = labels[:1] == ["IHDR"] and "IDAT #1" in labels and "IEND" in labels

@@ -1,7 +1,9 @@
 """What every file format has to tell about a file."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 
+from needfix.edits import Edit
 from needfix.identify import FileType
 
 
@@ -30,3 +32,27 @@ class Structure:
     type: FileType
     regions: tuple[Region, ...]
     complete: bool
+
+
+class Outcome(StrEnum):
+    """How well a repair went."""
+
+    VERIFIED = "verified"
+    """Every checksum of the format is right and the picture opens."""
+    OPENS = "opens"
+    """The picture opens completely, but no checksum proves that it is right."""
+    PARTIAL = "partial"
+    """Only a part of the picture opens."""
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class RepairResult:
+    """The repaired file and the edits that lead to it from the damaged one."""
+
+    outcome: Outcome
+    data: bytes
+    edits: tuple[Edit, ...]
+    unsolved: tuple[Region, ...]
+    checks_passed: int
+    checks_total: int

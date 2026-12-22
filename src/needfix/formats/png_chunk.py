@@ -8,13 +8,15 @@ import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from needfix.crc import Deletions, find_deletions, remove
-from needfix.edits import Edit, Evidence
+from needfix.crc import Deletions, find_deletions, find_end, remove
+from needfix.edits import Edit, Evidence, rewrite
 from needfix.formats.png import CHUNK_NAMES
 
 _OVERHEAD = 12  # length, name and CRC
 _IHDR_LENGTH = 13
+_IHDR_START = b"\0\0\0\x0dIHDR"
 _IEND = b"\0\0\0\0IEND\xae\x42\x60\x82"
+_MAX_START = 256
 _MAX_FIELD_JUNK = 1024
 """The longest junk that is looked for inside the length and the name."""
 
@@ -51,6 +53,7 @@ def _replace(offset: int, data: bytes, reason: str) -> Edit:
 def frames(raw: bytes, expected: bytes | None) -> Iterator[Frame]:
     """Read the start of a chunk: as it is first, then without one piece of junk."""
     names = CHUNK_NAMES if expected is None else (expected,)
+    edits: tuple[Edit, ...]
     room = len(raw) - _OVERHEAD
     length = int.from_bytes(raw[:4])
     if raw[4:8] in names:
@@ -69,6 +72,11 @@ def frames(raw: bytes, expected: bytes | None) -> Iterator[Frame]:
             length = int.from_bytes(header[:4])
             if header[4:] in names and length <= room - junk:
                 yield Frame(header[4:], length, junk + 8, (_delete(offset, junk),), 1)
+    if expected == b"IHDR":
+        # Its length and name never change, so they may be damaged in any way.
+        for body in range(min(room - _IHDR_LENGTH, _MAX_START) + 9):
+            edits = rewrite(raw[:body], _IHDR_START, "header", Evidence.CERTAIN)
+            yield Frame(b"IHDR", _IHDR_LENGTH, body, edits, 1)
 
 
 def _check_values(raw: bytes, surplus: int) -> Iterator[tuple[int, bytes, Edit]]:
@@ -79,6 +87,21 @@ def _check_values(raw: bytes, surplus: int) -> Iterator[tuple[int, bytes, Edit]]
             if raw[start + kept - 1] != raw[start + kept + junk - 1]:
                 value = raw[start : start + kept] + raw[start + kept + junk :]
                 yield start, value, _delete(start + kept, junk)
+
+
+def _between_name_and_crc(raw: bytes, expected: bytes | None) -> Iterator[ChunkFix]:
+    """Ignore the length: healthy content may still lie between the name and its CRC."""
+    names = CHUNK_NAMES if expected is None else (expected,)
+    for name in names:
+        body = raw.find(name, 0, _MAX_FIELD_JUNK) + 4
+        length = find_end(raw[body:], zlib.crc32(name)) if body >= 4 else None
+        if length is None:
+            continue
+        end = body + length + 4
+        edits = rewrite(raw[:body], length.to_bytes(4) + name, "length", Evidence.CERTAIN)
+        if end < len(raw):
+            edits += (_delete(end, len(raw) - end),)
+        yield ChunkFix(name, raw[body : end - 4], edits, 2)
 
 
 def _solutions(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[ChunkFix]:
@@ -125,7 +148,14 @@ def _solutions(raw: bytes, expected: bytes | None, deadline: float) -> Iterator[
                 continue
             for content, more in cut(frame, len(raw) - 4, crc, left):
                 yield fix(frame, content, *more)
-            for end, value, edit in _check_values(raw, surplus) if left else ():
+        if total == 2:
+            yield from _between_name_and_crc(raw, expected)
+        for frame in known:
+            left = total - frame.pieces
+            surplus = len(raw) - 4 - frame.body - frame.length
+            if left < 1 or surplus == 0:
+                continue
+            for end, value, edit in _check_values(raw, surplus):
                 if (end - frame.body == frame.length) != (left == 1):
                     continue
                 if time.monotonic() > deadline:
