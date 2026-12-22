@@ -1,10 +1,11 @@
 import io
 import random
+import zipfile
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from images import SAMPLES, jpeg, png
+from images import SAMPLES, bmp, gif, jpeg, png
 from PIL import Image
 
 from needfix.corrupt import CorruptionOptions, corrupt
@@ -107,3 +108,83 @@ def test_icon_with_two_sizes_is_not_a_bmp():
         "00000100 0200 10100000 0100 2000 68040000 26000000 20200000 0100 2000 a8100000 8e040000"
     )
     assert identify(directory + bytes(4000)).best is None
+
+
+def zip_with(data):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a", data)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("kind", list(FileType))
+def test_archive_that_starts_with_an_image_is_an_archive(kind):
+    result = identify(zip_with(SAMPLES[kind]()))
+    assert result.best is None and result.container == "ZIP"
+
+
+def test_scanned_page_is_a_pdf():
+    buffer = io.BytesIO()
+    with Image.open(io.BytesIO(jpeg())) as image:
+        image.save(buffer, "PDF")
+    result = identify(buffer.getvalue())
+    assert result.best is None and result.container == "PDF"
+
+
+@pytest.mark.parametrize("kind", ["png", "bmp"])
+def test_icon_is_not_the_image_inside(kind):
+    buffer = io.BytesIO()
+    with Image.open(io.BytesIO(png())) as image:
+        image.save(buffer, "ICO", sizes=[(32, 32)], bitmap_format=kind)
+    assert identify(buffer.getvalue()).best is None
+
+
+def test_music_file_with_cover_art_is_not_an_image():
+    tag = b"ID3\x03\0\0\0\0\x20\0APIC\0\0\x20\0\0\0\0image/jpeg\0\x03\0"
+    assert identify(tag + jpeg() + bytes(500)).best is None
+
+
+def test_plain_image_has_no_container():
+    assert identify(png()).container is None
+
+
+@pytest.mark.parametrize("size", [8, 14, 16, 24, 33])
+def test_png_with_wiped_header(size):
+    for data in (bytes(size) + png()[size:], png()[size:]):
+        best = identify(data).best
+        assert best is not None and best.type is FileType.PNG
+
+
+def test_png_with_wiped_header_and_late_image_data():
+    data = png(extra=[(b"gAMA", b"\0\0\xb1\x8f"), (b"iCCP", b"x\0\0" + bytes(range(256)) * 8)])
+    best = identify(bytes(24) + data[24:]).best
+    assert best is not None and best.type is FileType.PNG
+
+
+@pytest.mark.parametrize("junk", [b"\xc3", b"\xc3\x9d\x5a", b"\x11" * 20])
+def test_junk_in_front_of_any_type(junk):
+    for kind, make in SAMPLES.items():
+        best = identify(junk + make()).best
+        assert best is not None and best.type is kind, (kind, junk)
+
+
+def test_junk_anywhere_in_a_bmp_header():
+    inside_a_field = {15, 16, 17, 27, 29}
+    for at in set(range(30)) - inside_a_field:
+        best = identify(bmp()[:at] + b"\x9d\x5a\x11\x7e\xc3" + bmp()[at:]).best
+        assert best is not None and best.type is FileType.BMP, at
+
+
+@pytest.mark.parametrize("size", [4, 5, 6])
+def test_gif_with_wiped_signature(size):
+    best = identify(bytes(size) + gif()[size:]).best
+    assert best is not None and best.type is FileType.GIF
+
+
+def test_cabinet_file_is_not_a_bmp():
+    # One folder and one file sit where a BMP has planes and depth, and the letters
+    # "CF" read as a file size close to the real one.
+    header = (
+        b"MSCF" + bytes(4) + bytes.fromhex("be400000 00000000 2c000000 00000000 0301 0100 0100")
+    )
+    assert identify(header + bytes(16574 - len(header))).best is None

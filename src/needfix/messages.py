@@ -28,7 +28,8 @@ TYPE_HELP = "türü kendin belirt, tanıma sonucu dikkate alınmaz"
 REPORT_HELP = "sonucu JSON olarak da yaz"
 
 STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
-INCOMPLETE = "PNG'nin zorunlu parçalarından biri eksik."
+INCOMPLETE = "PNG'nin zorunlu parçalarından biri eksik veya yanlış yerde."
+INTERRUPTED = "İptal edildi."
 HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 
 NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
@@ -69,6 +70,10 @@ def too_large(path: Path, max_bytes: int) -> str:
     return f"Dosya {max_bytes / 1024 / 1024:g} MB sınırını aşıyor: {path}"
 
 
+def too_much_junk(max_bytes: int) -> str:
+    return f"Eklenecek çöp toplamı {max_bytes / 1024 / 1024:g} MB sınırını aşıyor."
+
+
 def cannot_read(path: Path, error: OSError) -> str:
     return f"Dosya okunamadı: {path} ({_reason(error)})"
 
@@ -95,6 +100,8 @@ def signature(match: SignatureMatch) -> str:
 
 
 def identification(result: Identification) -> str:
+    if result.container:
+        return f"Tür    : tanınmadı\nBenzer : {result.container} dosyası, içinde bir görsel var"
     if result.best is None:
         closest = result.candidates[0]
         return f"Tür      : tanınmadı\nEn yakın : {closest.type.name} (%{closest.score * 100:.0f})"
@@ -131,7 +138,7 @@ def bench(recognised: Mapping[tuple[str, str], tuple[int, int]]) -> str:
     return "\n".join(lines)
 
 
-_LABELS = {"signature": "imza", "trailing": "dosya sonu"}
+_LABELS = {"signature": "imza", "trailing": "dosya sonu", "unknown": "tanınmayan"}
 
 
 def scan_type(file_type: FileType, match: SignatureMatch) -> str:

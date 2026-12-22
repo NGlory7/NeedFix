@@ -41,6 +41,22 @@ _JUNK_PENALTY = 0.1
 # structure that has to come early.
 _ANCHOR_STRENGTH = 0.25
 _ANCHOR_WINDOW = 512
+_GIF_ANCHOR_WINDOW = 1024  # a GIF colour table alone may take 768 bytes
+
+# Files of these kinds may hold whole images, even right at the start.
+_CONTAINERS = {
+    b"PK\x03\x04": "ZIP",
+    b"%PDF-": "PDF",
+    b"ID3": "MP3",
+    b"fLaC": "FLAC",
+    b"RIFF": "RIFF",
+    b"8BPS": "PSD",
+    b"II*\0": "TIFF",
+    b"MM\0*": "TIFF",
+    b"\xd0\xcf\x11\xe0": "OLE",
+    b"\0\0\x01\0": "ICO",
+    b"\0\0\x02\0": "CUR",
+}
 
 # Alignment costs. A whole run of junk costs the same as its first byte, so one
 # long insertion counts as one event.
@@ -112,10 +128,14 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class Identification:
-    """All types from most to least likely; `best` is None when none is convincing."""
+    """All types from most to least likely; `best` is None when none is convincing.
+
+    `container` names the kind of file when it merely contains an image.
+    """
 
     best: Candidate | None
     candidates: tuple[Candidate, ...]
+    container: str | None = None
 
 
 # A bare chunk name proves nothing: text about PNG files contains it too. Ask for
@@ -128,6 +148,27 @@ _SOF = re.compile(rb"\xff[\xc0-\xc2]\x00[\x0b\x11\x14]\x08")
 _DHT = re.compile(rb"\xff\xc4[\x00\x01].[\x00\x01\x10\x11]", re.DOTALL)
 _SOS = re.compile(rb"\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]")
 _GIF_BLOCK = re.compile(rb"\x21\xf9\x04|\x2c\0\0\0\0")
+
+# Structures that come early in a file and hardly ever appear by chance.
+_PNG_EARLY = re.compile(
+    rb"\x00\x0dIHDR|IHDR\0\0|IDAT[\x08-\x78][\x01\x5e\x9c\xda]"
+    rb"|\x00...(?:IDAT|PLTE|cHRM|eXIf|gAMA|iCCP|iTXt|pHYs|sBIT|sRGB|tEXt|tIME|tRNS|zTXt)",
+    re.DOTALL,
+)
+_JPEG_EARLY = re.compile(b"|".join(p.pattern for p in (_DQT, _SOF, _DHT)), re.DOTALL)
+_GIF_EARLY = re.compile(rb"\x21\xf9\x04....\x00\x2c|\x21\xff\x0bNETSCAPE", re.DOTALL)
+
+# Size of the second header, width, height, planes and depth. Junk of up to 20 bytes
+# may sit in between.
+_DIB = re.compile(rb"[\x28\x6c\x7c]\0\0\0.{8,28}?\x01\0[\x01\x04\x08\x10\x18\x20]\0", re.DOTALL)
+_DIB_OFFSET = 14
+_DIB_WINDOW = 96
+
+_INTACT_IMAGE = re.compile(
+    rb"\x89PNG\r\n\x1a\n|\xff\xd8\xff[\xe0-\xef\xdb]|GIF8[79]a"
+    rb"|BM.{12}[\x28\x6c\x7c]\0\0\0.{8}\x01\0[\x01\x04\x08\x10\x18\x20]\0",
+    re.DOTALL,
+)
 
 
 def _png_clues(data: bytes) -> dict[str, bool]:
@@ -159,11 +200,19 @@ def _bmp_clues(data: bytes) -> dict[str, bool]:
     def number(offset: int, size: int) -> int:
         return int.from_bytes(data[offset : offset + size], "little")
 
+    header = _DIB.search(data, 0, _DIB_WINDOW)
+    # Junk in front moves the header; an icon has one of its own a little further in.
+    if header and _container(data) and header.start() != _DIB_OFFSET:
+        header = None
+    shift = header.start() - _DIB_OFFSET if header else 0
+    file_size = number(2 + shift, 4) if shift >= 0 else 0
+    # The other fields are small numbers that mean nothing without the second header.
+    dib = header is not None or number(_DIB_OFFSET, 4) in (40, 108, 124)
     return {
-        "DIB": number(14, 4) in (40, 108, 124),
-        "PLANES": number(26, 2) == 1,
-        "DEPTH": number(28, 2) in (1, 4, 8, 16, 24, 32),
-        "SIZE": abs(number(2, 4) - len(data)) <= 4096 and number(2, 4) > 0,
+        "DIB": dib,
+        "PLANES": header is not None or (dib and number(26, 2) == 1),
+        "DEPTH": header is not None or (dib and number(28, 2) in (1, 4, 8, 16, 24, 32)),
+        "SIZE": dib and file_size > 0 and abs(file_size - len(data)) <= 4096,
     }
 
 
@@ -174,10 +223,27 @@ _CLUES: dict[FileType, Callable[[bytes], dict[str, bool]]] = {
     FileType.BMP: _bmp_clues,
 }
 
-_EARLY: dict[FileType, tuple[re.Pattern[bytes], ...]] = {
-    FileType.PNG: (_IHDR,),
-    FileType.JPEG: (_DQT, _SOF, _DHT),
-}
+
+def _starts_like(data: bytes, file_type: FileType) -> bool:
+    """Whether a structure of the type is found where it has to be."""
+    match file_type:
+        case FileType.PNG:
+            return _PNG_EARLY.search(data, 0, _ANCHOR_WINDOW) is not None
+        case FileType.JPEG:
+            return _JPEG_EARLY.search(data, 0, _ANCHOR_WINDOW) is not None
+        case FileType.GIF:
+            # The first picture usually repeats the size given in the header.
+            size = data[6:10]
+            picture = b"\x2c\0\0\0\0" + size
+            return _GIF_EARLY.search(data, 0, _GIF_ANCHOR_WINDOW) is not None or (
+                any(size) and picture in data[:_GIF_ANCHOR_WINDOW]
+            )
+        case FileType.BMP:
+            return True  # all of its clues are early
+
+
+def _container(data: bytes) -> str | None:
+    return next((name for start, name in _CONTAINERS.items() if data.startswith(start)), None)
 
 
 def _strength(match: SignatureMatch) -> float:
@@ -187,20 +253,13 @@ def _strength(match: SignatureMatch) -> float:
     return max(0.0, share) * min(1.0, match.matched / _FULL_SIGNATURE)
 
 
-def _is_anchored(data: bytes, file_type: FileType, strength: float) -> bool:
-    if strength >= _ANCHOR_STRENGTH or file_type is FileType.BMP:  # BMP clues are all early
-        return True
-    patterns = _EARLY.get(file_type, ())
-    return any(pattern.search(data, 0, _ANCHOR_WINDOW) for pattern in patterns)
-
-
 def _candidate(data: bytes, file_type: FileType) -> Candidate:
     matches = (match_signature(data, signature) for signature in SIGNATURES[file_type])
     signature = max(matches, key=_strength)
     strength = _strength(signature)
     clues = _CLUES[file_type](data)
     found: tuple[str, ...] = ()
-    if _is_anchored(data, file_type, strength):
+    if strength >= _ANCHOR_STRENGTH or _starts_like(data, file_type):
         found = tuple(name for name, present in clues.items() if present)
     score = _SIGNATURE_WEIGHT * strength + _CLUE_WEIGHT * len(found) / len(clues)
     return Candidate(file_type, score, signature, found)
@@ -214,4 +273,12 @@ def identify(data: bytes) -> Identification:
         reverse=True,
     )
     best = candidates[0] if candidates[0].score >= _THRESHOLD else None
-    return Identification(best, tuple(candidates))
+    container = _container(data)
+    if container is None or not _INTACT_IMAGE.search(data, 1):
+        container = None
+    elif best and best.signature.inserted == 0 and _strength(best.signature) >= _ANCHOR_STRENGTH:
+        # The image itself starts here, only its first bytes are disguised.
+        container = None
+    if container:
+        best = None
+    return Identification(best, tuple(candidates), container)
