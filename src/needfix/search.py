@@ -11,10 +11,11 @@ import multiprocessing
 import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from needfix.workers import MAX_JOBS, ignore_interrupts
+from needfix.workers import CONTEXT, MAX_JOBS, ignore_interrupts
 
 _LONGEST_WAIT = 3600.0  # the system cannot wait for any number of seconds
 
@@ -83,23 +84,42 @@ class Search[T, R]:
                     highest, self.best = merit, task
 
         add(self.first)
-        if self.jobs == 1:
-            while queue and time.monotonic() < self.deadline:
-                step = self.problem.work(heapq.heappop(queue)[2])
-                add(step.tasks)
-                yield from step.results
-            return
+        if self.jobs > 1:
+            running: dict[Future[Step[T, R]], tuple[float, int, T]] = {}
+            try:
+                yield from self._with_others(queue, running, add)
+            except BrokenProcessPool:  # perhaps too little memory, so go on alone
+                for entry in running.values():
+                    heapq.heappush(queue, entry)
+        while queue and time.monotonic() < self.deadline:
+            step = self.problem.work(heapq.heappop(queue)[2])
+            add(step.tasks)
+            yield from step.results
 
+    def _with_others(
+        self,
+        queue: list[tuple[float, int, T]],
+        running: dict[Future[Step[T, R]], tuple[float, int, T]],
+        add: Callable[[Iterable[tuple[float, T]]], None],
+    ) -> Iterator[R]:
+        """Let other processes work until the queue is empty or the time is up."""
         others = set(multiprocessing.active_children())
         jobs = min(self.jobs, MAX_JOBS)
-        pool = ProcessPoolExecutor(jobs, initializer=_start_worker, initargs=(self.problem,))
-        running: set[Future[Step[T, R]]] = set()
+        pool = ProcessPoolExecutor(jobs, CONTEXT, _start_worker, (self.problem,))
         try:
             while (left := self.deadline - time.monotonic()) > 0 and (queue or running):
                 while queue and len(running) < jobs:
-                    running.add(pool.submit(_work, heapq.heappop(queue)[2]))
-                done, running = wait(running, min(left, _LONGEST_WAIT), FIRST_COMPLETED)
-                steps = [future.result() for future in done]
+                    entry = heapq.heappop(queue)
+                    try:
+                        running[pool.submit(_work, entry[2])] = entry
+                    except BrokenProcessPool:
+                        heapq.heappush(queue, entry)
+                        raise
+                done, _ = wait(running, min(left, _LONGEST_WAIT), FIRST_COMPLETED)
+                steps = []
+                for future in done:
+                    steps.append(future.result())
+                    del running[future]
                 for step in steps:
                     add(step.tasks)
                 for step in steps:

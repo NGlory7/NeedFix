@@ -11,6 +11,7 @@ from images import chunk, png
 from needfix.edits import Evidence, apply_edits
 from needfix.formats import repair as repair_any
 from needfix.formats.base import Outcome
+from needfix.formats.png_chunk import frames
 from needfix.identify import FileType
 
 SIG = b"\x89PNG\r\n\x1a\n"
@@ -279,3 +280,29 @@ def test_overwritten_iend_is_told_apart_from_other_bytes():
         assert result.data == PICTURE
         (trailing,) = [edit for edit in result.edits if edit.reason == "trailing"]
         assert trailing.length == len(hidden)
+
+
+def test_neighbour_is_not_lost_when_many_pieces_are_searched():
+    """Three pieces in the picture data, and tRNS hides in the junk in front of its name."""
+    starts, body = STARTS, STARTS[b"IDAT"]
+    long = bytes(200 + i % 40 for i in range(26))
+    pieces = [(starts[b"tRNS"] + 1, long), (starts[b"tRNS"] + 7, JUNK)]
+    pieces += [(body + at, bytes([at]) * 9) for at in (30, 60, 80)]
+    for more in ([], [(body + 1, JUNK)]):
+        assert not_lost(insert(PICTURE, *pieces, *more), PICTURE)
+
+
+def test_every_reading_of_a_chunk_doubts_a_long_deletion():
+    raw = PICTURE[STARTS[b"tRNS"] : STARTS[b"tEXt"]]
+    raw = raw[:6] + JUNK + raw[6:]  # the name of tRNS is split
+    found = [f for f in frames(raw, b"IDAT") if f.edits and f.edits[0].length >= 12]
+    assert found and all(f.edits[0].reason == "damaged-chunk" for f in found)
+
+
+def test_bytes_at_the_end_are_reported_with_their_place():
+    """Nothing is left of the last chunk, and what is there instead cannot be a chunk."""
+    rest = bytes(150 + i % 90 for i in range(200))
+    result = repair(PICTURE[:-12] + rest)
+    assert result.data == PICTURE and result.outcome is Outcome.VERIFIED
+    (edit,) = [edit for edit in result.edits if edit.length]
+    assert (edit.reason, edit.offset, edit.length) == ("trailing", len(PICTURE) - 12, 200)

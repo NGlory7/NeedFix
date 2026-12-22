@@ -127,7 +127,8 @@ def frames(raw: bytes, expected: bytes | None) -> Iterator[Frame]:
                 if offset == 0 and junk >= _OVERHEAD:
                     yield Frame(header[4:], length, junk + 8, (), 1, junk)
                 else:
-                    yield Frame(header[4:], length, junk + 8, (_delete(offset, junk),), 1)
+                    edits = _doubted(raw, [_delete(offset, junk)])
+                    yield Frame(header[4:], length, junk + 8, edits, 1)
     if expected == b"IHDR":
         # Its length and name never change, so they may be damaged in any way.
         for body in range(min(room - _IHDR_LENGTH, _MAX_START) + 9):
@@ -278,8 +279,10 @@ def _fix_iend(raw: bytes) -> ChunkFix:
             else:  # these bytes are something else, and the last chunk is gone
                 end = len(raw)
                 edits = [Edit.insert(0, _IEND, "iend", Evidence.CERTAIN)]
-                if raw:
+                if may_hold_chunk(raw):
                     edits.append(_delete(0, len(raw)))
+                elif raw:
+                    edits.append(_delete(0, len(raw), "trailing"))
     pieces = len(edits)
     if end < len(raw):
         edits.append(_delete(end, len(raw) - end, "trailing"))

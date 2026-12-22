@@ -1,5 +1,6 @@
 """Processes that share long calculations."""
 
+import multiprocessing
 import os
 import signal
 from collections.abc import Callable, Iterable, Iterator
@@ -8,6 +9,8 @@ from concurrent.futures import ProcessPoolExecutor
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
 MAX_JOBS = 61
 """Windows cannot wait for more processes at once."""
+CONTEXT = multiprocessing.get_context("spawn")
+"""Start fresh processes on every system. Copies of a running one can break on Linux."""
 
 
 def ignore_interrupts() -> None:
@@ -20,7 +23,8 @@ def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> 
     if jobs == 1:
         yield from map(function, items)
         return
-    pool = ProcessPoolExecutor(min(jobs, MAX_JOBS), initializer=ignore_interrupts)
+    jobs = min(jobs, MAX_JOBS)
+    pool = ProcessPoolExecutor(jobs, mp_context=CONTEXT, initializer=ignore_interrupts)
     try:
         yield from pool.map(function, items)
     finally:

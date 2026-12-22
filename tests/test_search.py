@@ -1,4 +1,5 @@
 import multiprocessing
+import os
 import time
 from dataclasses import dataclass
 
@@ -96,3 +97,18 @@ def test_no_process_is_left_behind():
 def test_error_in_a_worker_is_not_hidden():
     with pytest.raises(ValueError):
         list(Search(Digits("12x"), [(0, "")], time.monotonic() + 30, 2))
+
+
+@dataclass(frozen=True)
+class Fragile(Digits):
+    """Every other process dies, as if there were not enough memory."""
+
+    def work(self, task: str) -> Step[str, str]:
+        if multiprocessing.parent_process() is not None:
+            os._exit(1)
+        return super().work(task)
+
+
+def test_search_goes_on_alone_when_other_processes_die():
+    search = Search(Fragile("402"), [(0, "")], time.monotonic() + 40, 2)
+    assert next(iter(search)) == "402"
