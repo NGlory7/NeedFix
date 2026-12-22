@@ -7,7 +7,7 @@ import zlib
 from collections.abc import Callable, Sequence
 from functools import cache
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from needfix.identify import FileType
 
@@ -107,3 +107,29 @@ def png_of_kind(kind: str, width: int = 90, height: int = 70, idat_size: int = 1
         (b"IEND", b""),
     ]
     return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(name, data) for name, data in chunks)
+
+
+@cache
+def photo(width: int = 320, height: int = 240, idat_size: int = 10**9) -> bytes:
+    """A smooth picture with a few shapes and a little grain, saved with row filters."""
+    ramp = Image.linear_gradient("L").resize((width, height))
+    round_ = Image.radial_gradient("L").resize((width, height))
+    image = Image.merge("RGB", (ramp, round_, Image.blend(ramp, round_, 0.5)))
+    draw = ImageDraw.Draw(image)
+    rng = random.Random(3)
+    for _ in range(12):
+        x, y, size = rng.randrange(width), rng.randrange(height), rng.randrange(20, 90)
+        colour = rng.randrange(256), rng.randrange(256), rng.randrange(256)
+        draw.ellipse((x, y, x + size, y + size), fill=colour)
+    grain = Image.frombytes("RGB", (width, height), rng.randbytes(width * height * 3))
+    buffer = io.BytesIO()
+    Image.blend(image, grain, 0.03).save(buffer, "PNG")
+    data = buffer.getvalue()
+    start, packed, position = data[:33], b"", 33
+    while position < len(data):
+        end = position + 12 + int.from_bytes(data[position : position + 4])
+        if data[position + 4 : position + 8] == b"IDAT":
+            packed += data[position + 8 : end - 4]
+        position = end
+    parts = (packed[i : i + idat_size] for i in range(0, len(packed), idat_size))
+    return start + b"".join(chunk(b"IDAT", part) for part in parts) + chunk(b"IEND", b"")
