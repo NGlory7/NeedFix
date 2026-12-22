@@ -193,3 +193,65 @@ def test_wrong_guesses_do_not_hide_the_picture(monkeypatch):
 
     monkeypatch.setattr(png_repair.ManyPieces, "search", lambda self, jobs: Wrong())
     assert repair(damaged, seconds=3).outcome is Outcome.PARTIAL
+
+
+def not_lost(data, original):
+    """The result is exact, or it does not claim to be."""
+    result = repair(data, seconds=5)
+    return result.data == original or result.outcome is not Outcome.VERIFIED
+
+
+def test_chunk_inside_a_deletion_that_starts_in_the_length():
+    """Three neighbours are damaged. The first bytes of all their lengths are the same."""
+    long = random.Random(4).randbytes(60)
+    data = insert(
+        PICTURE,
+        (STARTS[b"gAMA"] + 6, long),
+        (STARTS[b"PLTE"] + 3, JUNK),
+        (STARTS[b"PLTE"] + 6, long),
+        (STARTS[b"tRNS"] + 3, JUNK),
+    )
+    assert not_lost(data, PICTURE)
+
+
+def test_neighbour_whose_crc_ends_alike_is_not_lost():
+    """The last byte of both CRCs is equal, so junk could also begin one byte earlier."""
+    ihdr, idat = PALETTE[0], PALETTE[4]
+    first = next(
+        content
+        for number in range(5000)
+        for content in [b"a\0first %d" % number]
+        if chunk(b"tEXt", content)[-1] == chunk(b"tEXt", b"b\0second")[-1]
+    )
+    chunks = [ihdr, PALETTE[2], (b"tEXt", first), (b"tEXt", b"b\0second"), idat, (b"IEND", b"")]
+    original, starts = build(*chunks), places(*chunks)
+    data = insert(original, (starts[2] + 10, JUNK), (starts[3] + 6, JUNK))
+    result = repair(data)
+    assert result.data == original and result.outcome is Outcome.VERIFIED
+
+
+def test_neighbour_with_the_same_length_is_not_lost():
+    chunks = [PALETTE[0], PALETTE[2], (b"tEXt", b"a\0flag{1}"), (b"tEXt", b"b\0flag{2}")]
+    chunks += [PALETTE[4], (b"IEND", b"")]
+    original, starts = build(*chunks), places(*chunks)
+    for one in range(8, 25, 3):
+        for other in range(1, 8):
+            data = insert(original, (starts[2] + one, JUNK), (starts[3] + other, JUNK))
+            assert not_lost(data, original)
+
+
+def test_chunk_in_front_of_a_damaged_iend_is_not_lost():
+    chunks = [*PALETTE[:5], (b"tIME", bytes([7, 230, 5, 6, 7, 8, 9])), (b"IEND", b"")]
+    original, starts = build(*chunks), places(*chunks)
+    for inside in (1, 5, 6, 7):
+        long = random.Random(inside).randbytes(40)
+        data = insert(
+            original, (starts[5] + 5, JUNK), (starts[5] + 7, long), (starts[6] + inside, JUNK)
+        )
+        assert not_lost(data, original)
+
+
+def test_long_junk_inside_the_picture_data_is_certain():
+    data = insert(PICTURE, (STARTS[b"IDAT"] + 60, random.Random(6).randbytes(3000)))
+    result = repair(data)
+    assert result.data == PICTURE and result.outcome is Outcome.VERIFIED

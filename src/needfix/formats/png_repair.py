@@ -29,6 +29,7 @@ _SMALLEST_HEADER = 17  # the content and the CRC
 _MAX_HEADERS = 20
 _OVERHEAD = 12  # length, name and CRC of a chunk
 _LONGEST_SPLIT = 64
+_SHORTEST_SEARCH = 3.0
 _MAX_CHANCE = 1e-4
 """With more accidental solutions to expect than this, a right CRC is no proof."""
 _EXACT_SHARE = 10
@@ -365,7 +366,9 @@ class _Attempt:
         )
 
     def _few_pieces(self, share: int) -> Iterator[tuple[ChunkFix, StreamCheck]]:
-        raw, deadline = self._raw, _share(self._settings.deadline, share)
+        raw, end = self._raw, self._settings.deadline
+        # A small part of the time is not enough when it is shared by many chunks.
+        deadline = max(_share(end, share), min(end, time.monotonic() + _SHORTEST_SEARCH))
         body = raw[8:-4]
         starts, reach = [0], None
         streams = [self._stream]  # item i has unpacked body[:starts[i]]
@@ -737,11 +740,20 @@ class _Repair:
             unsure = not proven and fix.chance > _MAX_CHANCE
             edits = _moved(fix.edits, part.region.offset, probable=unsure)
             if proven:
-                edits = [replace(edit, evidence=Evidence.CERTAIN) for edit in edits]
+                edits = [self._proven(edit, part.region) for edit in edits]
             elif any(edit.reason == "crc" for edit in edits):
                 self.unsolved.append(part.region)
             self.edits += edits
             self._around(part, fix)
+
+    @staticmethod
+    def _proven(edit: Edit, region: Region) -> Edit:
+        """The picture is right. Only at the ends of its chunks another one may be lost."""
+        inside = edit.offset >= region.offset + 8
+        inside &= edit.offset + edit.length <= region.offset + region.length - 4
+        if edit.reason != "damaged-chunk":
+            return replace(edit, evidence=Evidence.CERTAIN)
+        return replace(edit, reason="junk", evidence=Evidence.CERTAIN) if inside else edit
 
     @staticmethod
     def _salvaged(unit: _Unit, header: Header | None, front: bytes) -> tuple[Edit, ...]:

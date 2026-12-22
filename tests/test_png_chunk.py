@@ -51,8 +51,13 @@ def test_two_pieces(offsets):
     assert_repaired(insert(CHUNK, (a, JUNK), (b, b"\x07\x08\x09")), 2)
 
 
-def test_long_junk():
-    assert_repaired(insert(CHUNK, (123, random.Random(2).randbytes(900))), 1)
+def test_long_junk_is_removed_but_may_be_another_chunk():
+    raw = insert(CHUNK, (123, random.Random(2).randbytes(900)))
+    first = fixes(raw)[0]
+    assert apply_edits(raw, first.edits) == CHUNK
+    assert [(e.reason, e.evidence) for e in first.edits] == [("damaged-chunk", Evidence.PROBABLE)]
+    harmless = insert(CHUNK, (123, bytes(128 + i % 64 for i in range(900))))
+    assert_repaired(harmless, 1)
 
 
 def test_changed_length_field():
