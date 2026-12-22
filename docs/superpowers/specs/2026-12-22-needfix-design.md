@@ -40,13 +40,13 @@ Fikir bir CTF sorusundan geldi: uzantısız bir dosyanın içine her yere fazlad
 
 | Bozulma | v1'de |
 |---|---|
-| Araya eklenmiş `00` dizisi | Otomatik |
-| Araya eklenmiş tekrar eden desen (`EF BF BD` gibi) | Otomatik |
-| Araya eklenmiş rastgele baytlar | PNG'de parça başına bir ekleme varsa otomatik, diğer durumlarda ekran |
+| Araya eklenmiş çöp baytlar, hangi baytlar olursa olsun | Otomatik denenir, çözülemeyen yer ekrana bırakılır |
 | Başlıktaki sabit baytların bozulması veya silinmesi | Otomatik |
 | Gövdede üzerine yazma, dosya sonunun kesilmesi | Onarılmaz, raporlanır |
 
 Bunlar aynı dosyada birlikte bulunabilir.
+
+**Temel ilke:** Motor bir baytı değerine bakarak çöp saymaz. Belirli bir bayta veya desene özel kural yoktur. Bir yer, silindiğinde dosyanın yapısı düzeliyorsa çöptür. Göze çarpan tekrarlar yalnızca aramaya nereden başlanacağını belirler, silme gerekçesi olmaz.
 
 ## 4. Fizibilite ölçümleri
 
@@ -54,10 +54,8 @@ Bir Windows 11 kurulumundaki sağlam sistem görsellerinde tek kullanımlık bir
 
 | Soru | Sonuç | Tasarıma etkisi |
 |---|---|---|
-| Sağlam görsellerde `00` var mı? | 473/473 dosyada var | `00` silmek tek başına kural olamaz |
-| PNG sıkıştırılmış verisinde (IDAT) en uzun `00` dizisi? | 406 parçada %95'inde en fazla 2, en uçta 2029 | 4 ve üzeri dizi iyi bir adaydır, kanıt değildir |
-| JPEG tarama verisinde en uzun `00` dizisi? | 58 dosyada medyan 2, en uçta 89 | JPEG'de uzunluk zayıf bir ipucudur |
-| Bir PNG parçasına eklenen **tek** rastgele blok, yalnızca CRC ile bulunabilir mi? | 192/192 birebir geri geldi, saf Python'da 0,47 sn/MB | Bu durum desen bilmeden kesin çözülür |
+| Çöp, baytın değerinden anlaşılır mı? | Hayır. En şüpheli görünen `00` bile 473/473 sağlam dosyada var | Değere göre silme kuralı yazılmaz |
+| Bir PNG parçasına eklenen **tek** rastgele blok, yalnızca CRC ile bulunabilir mi? | 192/192 birebir geri geldi, saf Python'da 0,47 sn/MB | Bu durum çöpün ne olduğu bilinmeden kesin çözülür |
 | Eklenen çöp, açma sırasında ne kadar sonra fark edilir? | 150/150 fark edildi. zlib + satır filtresi: medyan 189, %90 için 3685 bayt sonra | Hata yerinden geriye doğru dar bir pencerede arama yapılabilir |
 
 CRC denemesi 200 KB altındaki parçalarda, 1–40 baytlık rastgele eklemelerle yapıldı. Fark edilme denemesinde sıkıştırılmış verisi 3–150 KB olan dosyaların ilk yarısına bir `00` dizisi veya `EF BF BD` deseni eklendi.
@@ -135,8 +133,8 @@ Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın
 2. Uzunluk alanı sağlamsa **parçadaki fazlalık tam olarak bilinir:** gerçek uzunluk − yazan uzunluk.
 3. Fazlalık yoksa ve CRC tutuyorsa parça temizdir.
 4. Tek ekleme varsayımı denenir: CRC baştan ileri, sondan geri yürütülür ve buluştukları yer eklemenin yeridir. İçerik bilinmese de çalışır.
-5. Tutmazsa adaylar (4+ `00` dizileri, tekrar eden desenler) arasından toplamı fazlalığa eşit olan ve CRC'yi tutturan birleşim aranır. Bir `00` dizisinin hepsi değil, yalnızca bir kısmı da silinebilir.
-6. Birleşim sayısı çok büyükse IDAT adım adım açılır, hata çıkınca hatadan önceki pencerede silmeler denenir ve en iyi birkaç yol paralel sürdürülür. Satır filtresi baytları (0–4) ve Adler-32 yanlış yolları eler.
+5. Tutmazsa parçada birden çok ekleme vardır. IDAT adım adım açılır, hata çıkınca hatadan önceki pencerede farklı konum ve uzunluklarda silmeler denenir. Denemeler çöpün içeriğine bakmaz.
+6. En iyi birkaç yol birlikte sürdürülür. Satır filtresi baytları (0–4) yanlış yolları eler, silinen toplamın bilinen fazlalığa eşit olması, CRC ve Adler-32 doğru yolu kanıtlar.
 7. IHDR bozuksa boyutlar CRC'ye göre aranır.
 
 ### JPEG
@@ -149,7 +147,7 @@ Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın
 ### GIF ve BMP
 
 - **GIF:** Alt blok uzunlukları ve LZW'nin ürettiği piksel sayısı denetlenir.
-- **BMP:** Sıkıştırma olmadığı için fazlalığın miktarı bilinir ama yeri çoğu zaman kanıtlanamaz. Tekrar eden desenler otomatik, `00` dizileri büyük ölçüde ekrandan çözülür.
+- **BMP:** Sıkıştırma olmadığı için fazlalığın miktarı bilinir ama yeri çoğu zaman kanıtlanamaz. Motor, satırların kaymaya başladığı yeri önerir, kararı büyük ölçüde kullanıcı ekranda verir.
 
 ## 7. Komutlar
 
@@ -179,10 +177,10 @@ Sonuç   : DOĞRULANDI, 12/12 parçanın CRC'si tutuyor
 ```
 ┌ bozuk · PNG ────────────────────────────────── 38 kesin · 3 belirsiz ┐
 │ 00000020  08 06 00 00 00 [EF BF BD] 1F F3 FF 61 │                    │
-│ 00000030  00 00 00 00 [00 00 00 00 00] 49 44 41 │     önizleme       │
+│ 00000030  00 00 00 00 [C3 9D 5A 11 7E] 49 44 41 │     önizleme       │
 │ 00000040  54 78 9C EC BD 07 9C 24 57 75 EF ...  │     (görsel)       │
 ├─────────────────────────────────────────────────┤                    │
-│ Belirsiz 1/3: 0x34, 5 bayt 00                   │  parçalar: 11/12 ✓ │
+│ Belirsiz 1/3: 0x34, 5 bayt                      │  parçalar: 11/12 ✓ │
 │ [Sil] [Bırak] [Kısmen sil…] [Geri al]           │  [Kaydet]          │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -236,10 +234,10 @@ Girdi güvenilmeyen dosyadır.
 |---|---|
 | Yanlış sonuca DOĞRULANDI denmesi | 0 |
 | PNG, parça başına tek ekleme, birebir geri gelme | ≥ %99 |
-| PNG, 10 dağınık `00`/desen eklemesi, birebir geri gelme | ≥ %90 |
+| PNG, 10 dağınık ekleme, birebir geri gelme | ≥ %80 |
 | Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
 
-**Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit. Böylece sonuçlar tekrar üretilebilir ve sürümler arasında karşılaştırılabilir.
+**Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür. Böylece sonuçlar tekrar üretilebilir ve sürümler arasında karşılaştırılabilir.
 
 İlk ikisi vazgeçilmezdir. Son ikisi tahmindir; ilk ölçümden sonra gerekçesiyle güncellenebilir.
 
