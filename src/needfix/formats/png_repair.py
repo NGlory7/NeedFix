@@ -1,6 +1,7 @@
 """Repair a whole PNG file and prove the result."""
 
 import io
+import math
 import time
 import warnings
 import zlib
@@ -332,7 +333,9 @@ class _Attempt:
             index += 1
 
     def _search(self) -> Iterator[tuple[ChunkFix, StreamCheck]]:
-        many = self._many_pieces()
+        many = _many_pieces(self._raw, self._front, self._settings)
+        if many and (many[1].layout is None or many[1].surplus < _FEWEST_FOR_MANY):
+            many = None
         yield from self._few_pieces(many[1].surplus if many else None)
         if many is None:
             return
@@ -351,22 +354,6 @@ class _Attempt:
                 yield ChunkFix(b"IDAT", content, edits, pieces, 1.0, frame.before), after
         if search.best:
             self._unit.deletions = search.best.deletions
-
-    def _many_pieces(self) -> tuple[Frame, ManyPieces] | None:
-        """The problem for the search by the picture, if it can be used here."""
-        header, raw = self._settings.header, self._raw
-        layout = Layout.of(header) if header else None
-        frame = next(frames(raw, b"IDAT"), None)
-        if header is None or layout is None or frame is None:
-            return None
-        body = raw[frame.body : -4]
-        surplus = len(body) - frame.length
-        if surplus < _FEWEST_FOR_MANY:
-            return None
-        crc = int.from_bytes(raw[-4:])
-        return frame, ManyPieces(
-            header, layout, self._front, body, surplus, b"IDAT", crc, self._settings.deadline
-        )
 
     def _few_pieces(self, surplus: int | None) -> Iterator[tuple[ChunkFix, StreamCheck]]:
         """At most two pieces. With a surplus, the search by the picture comes afterwards."""
@@ -392,6 +379,20 @@ class _Attempt:
                 yield fix, after
             if time.monotonic() > deadline:
                 return
+
+
+def _many_pieces(raw: bytes, front: bytes, settings: _Settings) -> tuple[Frame, ManyPieces] | None:
+    """The search in a chunk with too many bytes, if its frame and the header are known."""
+    header = settings.header
+    frame = next(frames(raw, b"IDAT"), None)
+    if header is None or frame is None:
+        return None
+    body = raw[frame.body : -4]
+    surplus = len(body) - frame.length
+    if surplus < 1:
+        return None
+    layout, crc = Layout.of(header), int.from_bytes(raw[-4:])
+    return frame, ManyPieces(header, layout, front, body, surplus, b"IDAT", crc, settings.deadline)
 
 
 def _units(parts: Iterable[_Part]) -> list[_Unit]:
@@ -589,6 +590,17 @@ def _merged(edits: list[Edit]) -> tuple[Edit, ...]:
     return tuple(result)
 
 
+@dataclass(frozen=True, slots=True)
+class Puzzle:
+    """The first picture chunk that could not be solved and has bytes to delete."""
+
+    offset: int
+    """Where the content of the chunk begins in the file."""
+    problem: ManyPieces
+    behind: bytes
+    """What the later chunks contain, damaged or not."""
+
+
 class _Repair:
     """Collects the edits and the parts that could not be solved."""
 
@@ -602,6 +614,7 @@ class _Repair:
         self.picture: list[_Part] = []
         self.has_end = False
         self.solved_picture = False
+        self.puzzle: Puzzle | None = None
 
     def run(self) -> RepairResult:
         end, parts = _parts(self.data, _share(self.deadline, 10))
@@ -743,6 +756,8 @@ class _Repair:
             if fix is None:
                 self.unsolved.append(part.region)
                 front = b"".join(chosen.content for chosen in choice[:index])
+                if index == len(choice):
+                    self._hand_over(part, front, units[index + 1 :], header)
                 self.edits += _moved(self._salvaged(unit, header, front), part.region.offset)
                 continue
             unsure = not proven and fix.chance > _MAX_CHANCE
@@ -753,6 +768,15 @@ class _Repair:
                 self.unsolved.append(part.region)
             self.edits += edits
             self._around(part, fix)
+
+    def _hand_over(
+        self, part: _Part, front: bytes, later: list[_Unit], header: Header | None
+    ) -> None:
+        many = _many_pieces(part.raw, front, _Settings(header, math.inf, 1))
+        if many:
+            frame, problem = many
+            behind = b"".join(other.raw[8:-4] for unit in later for other in unit.parts)
+            self.puzzle = Puzzle(part.region.offset + frame.body, problem, behind)
 
     @staticmethod
     def _proven(edit: Edit, region: Region) -> Edit:
@@ -798,4 +822,13 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
 
     With more than one job, difficult searches use as many processes.
     """
-    return _Repair(data, deadline, jobs).run()
+    return repair_with_puzzle(data, deadline, jobs)[0]
+
+
+def repair_with_puzzle(
+    data: bytes, deadline: float, jobs: int = 1
+) -> tuple[RepairResult, Puzzle | None]:
+    """The same, and what a person could help with if the repair is not complete."""
+    work = _Repair(data, deadline, jobs)
+    result = work.run()
+    return result, None if result.outcome is Outcome.VERIFIED else work.puzzle

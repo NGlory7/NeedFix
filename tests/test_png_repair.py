@@ -321,3 +321,20 @@ def test_iend_that_lost_some_bytes(missing):
         result = repair(original[:start] + original[start + missing :], seconds=5)
         assert result.data == original
         assert result.outcome is Outcome.VERIFIED
+
+
+def test_a_chunk_with_an_overwritten_name_is_not_taken_for_junk():
+    """Its length still fits, so something real is lost even if the picture is complete."""
+    original = png(width=40, height=30)
+    lost = bytearray(chunk(b"tEXt", b"Comment\0hello"))
+    lost[4:12] = b"\xdf\x5d\x95\x50\x8e\x79\x01\x02"
+    result = repair(original[:33] + bytes(lost) + original[33:], seconds=5)
+    assert pixels(result.data) == pixels(original)
+    assert result.outcome is not Outcome.VERIFIED
+
+
+@pytest.mark.parametrize("junk", [bytes(12), bytes(20), b"\xff" * 12])
+def test_junk_of_one_byte_between_chunks_is_no_chunk(junk):
+    original = png()
+    for r in analyze(FileType.PNG, original).regions[2:4]:
+        assert_exact(insert(original, (r.offset, junk)), original)

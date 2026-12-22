@@ -5,7 +5,7 @@ finds the last pieces, and the checksum of the picture data proves the result.
 """
 
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import accumulate
@@ -18,9 +18,10 @@ from needfix.search import Search, Step
 
 _NEAR = 8 * 1024
 _FRONT_STEP = 16 * 1024
+_ROW_STEP = 64
 _MAX_WINDOWS = 24
 _MAX_GUESSES = 12
-_TWIN_REACH = 96
+TWIN_REACH = 96
 _MAX_COMBINATIONS = 10_000
 _MAX_FINISHED_TWINS = 12
 _MAX_FINISH_WINDOWS = 2
@@ -121,7 +122,8 @@ class ManyPieces:
     """The content of one chunk, `surplus` bytes too long, behind the picture data `front`."""
 
     header: Header
-    layout: Layout
+    layout: Layout | None
+    """Without it, the picture cannot be looked at and only the CRC helps."""
     front: bytes
     body: bytes
     surplus: int
@@ -138,6 +140,7 @@ class ManyPieces:
     @cached_property
     def _picture(self) -> Picture:
         """The picture in front of the chunk."""
+        assert self.layout is not None
         picture = Picture(self.layout)
         for start in range(0, len(self.front), _FRONT_STEP):
             picture = picture.after(self.front[start : start + _FRONT_STEP])
@@ -174,7 +177,7 @@ class ManyPieces:
             if guess.gain <= 0:
                 break
             for length, _, offsets in groups:
-                if guess.length == length and abs(guess.offset - offsets[0]) < _TWIN_REACH:
+                if guess.length == length and abs(guess.offset - offsets[0]) < TWIN_REACH:
                     offsets.append(guess.offset)
                     break
             else:
@@ -188,9 +191,6 @@ class ManyPieces:
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
         """Prepare more guesses, and let the CRC find the last pieces if few bytes are left."""
         left = self._left(task)
-        gone = self.surplus - left
-        checked = sum(task.deletions[-1]) - gone if task.deletions else 0
-        alarms = find_alarms(self._picture, data, checked)
         results = self._results(self._last_one(task, data, left))
         tasks = []
         if left <= TWO_PIECES and len(self.body) <= _SMALL:
@@ -199,6 +199,16 @@ class ManyPieces:
             too_many = -(-max(0, left - TWO_PIECES) // LENGTHS[0].stop)
             late = self._cost_of_last_two() + too_many * _COST_OF_VAIN_SEARCH
             tasks.append((task.cost + late, replace(task, only_finish=True)))
+        if self.layout:
+            tasks += self._windows(task, data)
+        return Step(results, tasks)
+
+    def _windows(self, task: Task, data: bytes) -> Iterator[tuple[float, Task]]:
+        """Where to guess next."""
+        left = self._left(task)
+        gone = self.surplus - left
+        checked = sum(task.deletions[-1]) - gone if task.deletions else 0
+        alarms = find_alarms(self._picture, data, checked)
         for windows, far in ((alarms.windows, 0.0), (alarms.far_windows, _COST_OF_FAR_WINDOW)):
             for rank, window in enumerate(windows[:_MAX_WINDOWS]):
                 for kind, lengths in enumerate(LENGTHS):
@@ -209,13 +219,10 @@ class ManyPieces:
                     doubt = alarms.doubts[window]
                     extra += doubt / _POINTS_PER_COST
                     guess = Task(task.deletions, task.twins, task.points, window, lengths, doubt)
-                    tasks += [
-                        (task.cost + extra, replace(guess, part=part))
-                        for part in self._split(window)
-                    ]
-        return Step(results, tasks)
+                    for part in self.split(window):
+                        yield task.cost + extra, replace(guess, part=part)
 
-    def _split(self, window: Window) -> list[Window | None]:
+    def split(self, window: Window) -> list[Window | None]:
         low, high = window
         if self.parts == 1:
             return [None]
@@ -229,6 +236,39 @@ class ManyPieces:
     def _left(self, task: Task) -> int:
         """How many bytes are still too many."""
         return self.surplus - sum(length for _, length in task.deletions)
+
+    def rows_at(self, deletions: Deletions, offsets: Sequence[int]) -> list[int]:
+        """The picture row that is being unpacked at each of the ascending offsets.
+
+        The offsets count from the content of the chunk. Behind data that cannot be
+        unpacked, the row stays the same.
+        """
+        data = remove(self.body, deletions)
+        rows = []
+        place, stream = 0, self._stream.copy()
+        fits = True
+        for offset in offsets:
+            kept = offset - sum(min(n, offset - start) for start, n in deletions if start < offset)
+            while fits and place < kept:
+                step = min(_ROW_STEP, kept - place)
+                fits = stream.feed(data[place : place + step])
+                place += step
+            rows.append(min(stream.size, self.header.total - 1) // self.header.passes[0][1])
+        return rows
+
+    def offset_of_row(self, deletions: Deletions, row: int) -> int:
+        """Where in the chunk the row begins, or where nothing can be unpacked any more."""
+        data = remove(self.body, deletions)
+        place, stream = 0, self._stream.copy()
+        while place < len(data) and stream.size < row * self.header.passes[0][1]:
+            if not stream.feed(data[place : place + _ROW_STEP]):
+                break
+            place += _ROW_STEP
+        offset = min(place, len(data))
+        for start, length in deletions:
+            if start <= offset:
+                offset += length
+        return offset
 
     def _results(self, found: Iterator[Deletions]) -> list[Deletions]:
         """The deletions that leave a picture. The CRC alone may be right by accident."""
