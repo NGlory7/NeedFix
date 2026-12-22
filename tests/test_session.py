@@ -352,3 +352,22 @@ def test_guesses_that_do_not_stand_out_are_marked(session_of, monkeypatch, least
     data, _ = with_junk(PHOTO, [9000, 22000, 34000, 47000], 5)
     view = settled(session_of(data, budget=0.1))
     assert view.phase is Phase.ASKING and view.unsure is unsure
+
+
+def test_a_rough_cut_is_corrected_in_the_end(session_of):
+    """Two pieces 240 bytes apart, deleted by one cut in between that is as long as both."""
+    data, junk = with_junk(PHOTO, [9000, 22000, 22240, 47000], 5)
+    session = session_of(data, budget=0.1)
+    view = settled(session)
+    while view.can_undo:  # what the engine decided alone
+        session.undo(view.version)
+        view = settled(session)
+    rough = junk[1][0] + 100, junk[1][1] + junk[2][1]
+    session._history.clear()
+    for piece in (junk[0], rough, junk[3]):
+        if view.phase is not Phase.SOLVED and (piece[0], piece[1]) not in [
+            (cut.offset, cut.length) for cut in view.cuts
+        ]:
+            view = cut_by_hand(session, view, piece)
+    assert view.phase is Phase.SOLVED and session.output().data == PHOTO
+    assert len(view.cuts) == 4

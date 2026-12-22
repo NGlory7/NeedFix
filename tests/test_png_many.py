@@ -174,3 +174,39 @@ def test_one_long_piece_in_a_large_chunk_waits_for_its_turn(monkeypatch):
     assert remove(body, problem(body).work(later).results[0]) == GOOD
     short = GOOD[:9000] + bytes(range(100, 130)) + GOOD[9000:]
     assert remove(short, problem(short).work(Task()).results[0]) == GOOD
+
+
+@pytest.mark.parametrize("spare", [0, 1])
+def test_one_rough_deletion_is_replaced_by_two_exact_ones(spare):
+    """Two pieces close to each other look like one. In the end the CRC tells them apart."""
+    rng = random.Random(6)
+    places, lengths = (7000, 16000, 16240, 30000, 41000), (9, 8, 7, 12, 5)
+    body, junk, position = b"", [], 0
+    for place, length in zip(places, lengths, strict=True):
+        body += GOOD[position:place]
+        junk.append((len(body), length))
+        body += rng.randbytes(length)
+        position = place
+    body += GOOD[position:]
+    rough = junk[1][0] + 100, junk[1][1] + junk[2][1] - spare
+    deletions = (junk[0], rough, *junk[3:])
+    twins = tuple((offset, offset + 2) for offset, _ in deletions)
+    off = junk[3][0]
+    twins = (
+        (junk[0][0] + 3, junk[0][0] + 4, junk[0][0]),
+        twins[1],
+        tuple(range(off + 5, off - 1, -1)),
+        twins[3],
+    )
+    chosen = tuple((twin[0], length) for twin, (_, length) in zip(twins, deletions, strict=True))
+    whole = problem(body)
+    step = whole.work(Task(chosen, twins))
+    assert step.results == []
+    results = [r for _, t in step.tasks if t.redo is not None for r in whole.work(t).results]
+    assert GOOD in [remove(body, result) for result in results]
+
+
+def test_rough_deletions_are_only_replaced_in_the_end():
+    body, junk = damage(5, 6)
+    task = Task(junk[:2], tuple((offset,) for offset, _ in junk[:2]))
+    assert all(task.redo is None for _, task in problem(body).work(task).tasks)

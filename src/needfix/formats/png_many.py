@@ -8,7 +8,7 @@ import zlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from itertools import accumulate
+from itertools import accumulate, islice
 
 from needfix.crc import (
     Deletions,
@@ -34,6 +34,11 @@ TWIN_REACH = 96
 _MAX_COMBINATIONS = 10_000
 _MAX_BEGINNINGS_OF_TWO = 64
 _LONGEST_FIRST_WINDOW = 3000
+_REDO_BEFORE, _REDO_BEHIND = 600, 100
+"""Where the first of two pieces may be, seen from the deletion in their place."""
+_MOST_REDO_WORK = 16 * 1024
+"""How many twins are tried, multiplied by the number of bytes that are too many."""
+_NEARLY_NOTHING = 3
 _MAX_FINISH_WINDOWS = 2
 
 # A path is good when few deletions make much of the picture calm.
@@ -101,6 +106,8 @@ class Task:
     doubt: float = 0.0
     part: Window | None = None
     """The part of the window that this task is about, if others do the rest."""
+    redo: int | None = None
+    """Only replace this deletion by two exact ones."""
     only_finish: bool = False
     """Only ask the CRC for the last deletions, without another guess."""
 
@@ -164,6 +171,8 @@ class ManyPieces:
 
     def work(self, task: Task) -> Step[Task, Deletions]:
         data = remove(self.body, task.deletions)
+        if task.redo is not None:
+            return Step(self._results(self._two_instead(task, task.redo)), [])
         if task.only_finish:
             results = self._results(self._last_two(task, data))
             if not results and not self._may_be_one(task):
@@ -206,9 +215,15 @@ class ManyPieces:
             too_many = -(-max(0, left - TWO_PIECES) // LENGTHS[0].stop)
             late = self._cost_of_last_two() + too_many * _COST_OF_VAIN_SEARCH
             tasks.append((task.cost + late, replace(task, only_finish=True)))
-        if self.layout:
-            tasks += self._windows(task, data)
-        return Step(results, tasks)
+        windows = list(self._windows(task, data)) if self.layout else []
+        if left < _NEARLY_NOTHING or (self.layout and not windows):
+            # All is deleted, but the CRC is wrong. Two pieces that are close to each other
+            # look right as soon as one deletion in between is as long as both of them.
+            tasks += [
+                (task.cost + index * _COST_OF_LATER_GUESS, replace(task, redo=index))
+                for index in range(len(task.deletions))
+            ]
+        return Step(results, tasks + windows)
 
     def _windows(self, task: Task, data: bytes) -> Iterator[tuple[float, Task]]:
         """Where to guess next."""
@@ -325,6 +340,30 @@ class ManyPieces:
             data, left, zlib.crc32(self.name), self.crc, windows=windows, deadline=self.deadline
         ):
             yield combine(task.deletions, more)
+
+    def _two_instead(self, task: Task, index: int) -> Iterator[Deletions]:
+        """Replace one deletion by two that are close to it if all others are right.
+
+        Only the bytes around it are looked at, because the CRC can be calculated forwards
+        and backwards to there. So the size of the chunk does not matter.
+        """
+        others = task.deletions[:index] + task.deletions[index + 1 :]
+        rest = Task(others, task.twins[:index] + task.twins[index + 1 :])
+        data, left = remove(self.body, others), self._left(rest)
+        place = task.deletions[index][0] - sum(length for _, length in others[:index])
+        low, high, beginnings = list(self._beginnings(rest, left, len(data)))[index]
+        low, high = max(low, place - _REDO_BEFORE), min(high, place + _REDO_BEHIND)
+        end = min(len(data), high + _REDO_BEFORE)
+        needed = shift(self.crc ^ zlib.crc32(data[end:]), end - len(data))
+        front = zlib.crc32(data[:low])
+        here = {
+            shift(prefix, low) ^ front: deletions
+            for prefix, deletions in islice(beginnings.items(), _MOST_REDO_WORK // left)
+        }
+        near = data[low:end]
+        window = 0, high - low
+        for prefix, two in find_two(near, left, list(here), needed, [window], self.deadline):
+            yield combine(here[prefix], tuple((low + offset, length) for offset, length in two))
 
     def _first_window(self, task: Task, data: bytes) -> Window | None:
         """Where the first of the missing pieces is according to the picture."""

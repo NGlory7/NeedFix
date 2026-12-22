@@ -657,6 +657,10 @@ class Session:
         solved = self._finished(state, step.results)
         if solved:
             return solved
+        rough = [task for _, task in step.tasks if task.redo is not None]
+        for step_of_one in helpers.work(rough, current):
+            if solved := self._finished(state, step_of_one.results):
+                return solved
         # Looking for the last two while the person thinks is in vain if more are left.
         few = helpers.problem.surplus - sum(n for _, n in state.task.deletions) <= TWO_PIECES
         late = tuple(task for _, task in step.tasks if task.only_finish and few)
