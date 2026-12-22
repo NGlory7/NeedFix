@@ -38,6 +38,22 @@ pip install git+https://github.com/NGlory7/NeedFix
 
 The command line speaks Turkish.
 
+## Use
+
+`needfix identify FILE` recognises a PNG, JPEG, GIF or BMP file without looking
+at its extension, even when its header is damaged:
+
+```
+> needfix identify bozuk
+Tür   : PNG
+İmza  : 8/8, araya 3 çöp bayt girmiş
+İzler : IHDR, IDAT, IEND
+```
+
+It says that the signature is complete once 3 junk bytes are skipped, and lists
+the structures found in the rest of the file. The exit code is 0 when the type
+is recognised, 3 when it is not, and 2 when the file cannot be read.
+
 ## Develop
 
 ```

@@ -36,6 +36,22 @@ Python 3.12 veya üstü gerekir.
 pip install git+https://github.com/NGlory7/NeedFix
 ```
 
+## Kullanım
+
+`needfix identify DOSYA`, PNG, JPEG, GIF ve BMP dosyalarını uzantıya bakmadan,
+başlıkları bozuk olsa bile tanır:
+
+```
+> needfix identify bozuk
+Tür   : PNG
+İmza  : 8/8, araya 3 çöp bayt girmiş
+İzler : IHDR, IDAT, IEND
+```
+
+Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kalanında
+bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
+okunamazsa 2 olur.
+
 ## Geliştirme
 
 ```
