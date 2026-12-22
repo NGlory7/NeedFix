@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
 
 
-def _ignore_interrupts() -> None:
+def ignore_interrupts() -> None:
     """Ctrl+C reaches every process; only the main one shall react."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
@@ -18,7 +18,7 @@ def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> 
     if jobs == 1:
         yield from map(function, items)
         return
-    pool = ProcessPoolExecutor(jobs, initializer=_ignore_interrupts)
+    pool = ProcessPoolExecutor(jobs, initializer=ignore_interrupts)
     try:
         yield from pool.map(function, items)
     finally:

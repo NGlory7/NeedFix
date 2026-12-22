@@ -1,0 +1,75 @@
+import multiprocessing
+import time
+from dataclasses import dataclass
+
+import pytest
+
+from needfix.search import Search, Step
+
+
+@dataclass(frozen=True)
+class Digits:
+    """Find a number digit by digit. A wrong digit costs its distance to the right one."""
+
+    wanted: str
+    pause: float = 0.0
+
+    def work(self, task: str) -> Step[str, str]:
+        time.sleep(self.pause)
+        if len(task) == len(self.wanted):
+            return Step([task] if task == self.wanted else [], [])
+        costs = {d: abs(int(d) - int(self.wanted[len(task)])) for d in "0123456789"}
+        so_far = sum(abs(int(a) - int(b)) for a, b in zip(task, self.wanted, strict=False))
+        return Step([], [(so_far + cost, task + d) for d, cost in costs.items()])
+
+
+@pytest.mark.parametrize("jobs", [1, 3])
+def test_finds_the_result(jobs):
+    search = Search(Digits("4711"), [(0, "")], time.monotonic() + 30, jobs)
+    assert next(iter(search)) == "4711"
+    assert search.best == "4711"
+
+
+def test_cheapest_task_comes_first():
+    seen = []
+
+    class Recorder:
+        def work(self, task):
+            seen.append(task)
+            return Step([], [(1, "b"), (0.5, "a")] if task == "start" else [])
+
+    assert list(Search(Recorder(), [(3, "late"), (0, "start")], time.monotonic() + 5, 1)) == []
+    assert seen == ["start", "a", "b", "late"]
+
+
+def test_all_results_are_found_when_asked_for():
+    class Even:
+        def work(self, task):
+            return Step([task] if task % 2 == 0 else [], [(task, task + 1)] if task < 6 else [])
+
+    assert list(Search(Even(), [(0, 1)], time.monotonic() + 5, 1)) == [2, 4, 6]
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_stops_at_the_deadline_and_keeps_the_best_task(jobs):
+    start = time.monotonic()
+    search = Search(Digits("9" * 30, pause=0.05), [(0, "")], start + 1, jobs)
+    assert list(search) == []
+    assert time.monotonic() - start < 8
+    assert search.best and set(search.best) == {"9"}
+
+
+def test_no_process_is_left_behind():
+    before = set(multiprocessing.active_children())
+    search = iter(Search(Digits("77", pause=0.2), [(0, "")], time.monotonic() + 30, 3))
+    assert next(search) == "77"
+    search.close()
+    deadline = time.monotonic() + 5
+    while set(multiprocessing.active_children()) - before and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert set(multiprocessing.active_children()) <= before
+
+
+def test_error_in_a_worker_is_not_hidden():
+    with pytest.raises(ValueError):
+        list(Search(Digits("12x"), [(0, "")], time.monotonic() + 30, 2))
