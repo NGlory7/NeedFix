@@ -54,6 +54,30 @@ It says that the signature is complete once 3 junk bytes are skipped, and lists
 the structures found in the rest of the file. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
 
+`needfix corrupt FILE --seed N` damages a healthy file on purpose. It writes
+`<name>.corrupt` without an image extension, plus a `.truth.json` file that
+records every change. The same seed always gives the same damage; `--header` also
+overwrites 1 to 4 of the first 10 bytes.
+
+`needfix bench FOLDER` damages every image in a folder (10 insertions of 4 to 20
+bytes and a damaged header, once per kind of junk) and reports how many are still
+recognised.
+
+### Measured recognition
+
+Images of 5 KB to 2 MB below `C:/Windows/SystemApps` on one Windows 11 machine,
+2026-12-22, seed 1:
+
+| Type | Files | Random bytes | One repeated byte | Repeated pattern |
+|---|---|---|---|---|
+| PNG | 493 | 493/493 | 493/493 | 493/493 |
+| JPEG | 20 | 20/20 | 20/20 | 20/20 |
+| GIF | 8 | 8/8 | 8/8 | 7/8 |
+| BMP | 1 | 1/1 | 1/1 | 1/1 |
+
+This measures type recognition, not repair, and comes from a single source of
+images. An icon or archive that starts with a whole PNG is reported as PNG.
+
 ## Develop
 
 ```
