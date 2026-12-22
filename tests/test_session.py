@@ -112,6 +112,11 @@ def test_checksum_finds_the_last_pieces(session_of):
             view = cut_by_hand(session, view, piece)
     assert view.phase is Phase.SOLVED and session.output().data == PHOTO
     assert view.cuts[-1].by is By.CHECKSUM
+    # Whoever takes back the last step wants to see it, not the same result again.
+    session.undo(view.version)
+    time.sleep(6)
+    after = session.view()
+    assert after.phase is not Phase.SOLVED and len(after.cuts) < len(view.cuts)
 
 
 def test_looking_at_a_row_finds_the_junk_there(session_of):
@@ -202,6 +207,9 @@ def test_other_pictures_can_be_cut_by_hand(session_of, kind):
     session = session_of(data, budget=0.1)
     view = settled(session)
     assert view.phase is Phase.STUCK and not view.can_guess and view.place[0] == START
+    # The search by hand begins where nothing can be unpacked any more.
+    assert junk[0][0] <= view.broken_at <= junk[1][0] + 300
+    assert (view.broken_row is None) == (kind == "interlaced")
     with pytest.raises(BadActionError):
         session.look_at(view.version, 3)
     for piece in junk:
@@ -335,3 +343,12 @@ def test_any_order_of_actions_keeps_the_rules(actions):
         assert session.data == data
     finally:
         session.close()
+
+
+@pytest.mark.parametrize(("least", "unsure"), [(1e9, True), (0.0, False)])
+def test_guesses_that_do_not_stand_out_are_marked(session_of, monkeypatch, least, unsure):
+    monkeypatch.setattr("needfix.session._CLEAR_LEAD", 1e9)  # always ask
+    monkeypatch.setattr("needfix.session._CLEAR_GAIN", least)
+    data, _ = with_junk(PHOTO, [9000, 22000, 34000, 47000], 5)
+    view = settled(session_of(data, budget=0.1))
+    assert view.phase is Phase.ASKING and view.unsure is unsure

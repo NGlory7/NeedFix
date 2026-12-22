@@ -26,7 +26,7 @@ from needfix.edits import Edit, EditKind, Evidence
 from needfix.files import NeedFixError
 from needfix.formats.base import Outcome, RepairResult
 from needfix.formats.png import SIGNATURE, analyze
-from needfix.formats.png_many import TWIN_REACH, ManyPieces, Task
+from needfix.formats.png_many import TWIN_REACH, TWO_PIECES, ManyPieces, Task
 from needfix.formats.png_repair import Puzzle, repair_with_puzzle
 from needfix.formats.png_search import LENGTHS
 from needfix.formats.png_stream import Header, StreamCheck
@@ -95,6 +95,8 @@ class View:
     """Width and height of the picture, if known."""
     cuts: tuple[Cut, ...]
     choices: tuple[Cut, ...]
+    unsure: bool
+    """Whether no choice stands out, for example because the last cut was wrong."""
     broken_row: int | None
     broken_at: int | None
     """The place in the file that belongs to this row."""
@@ -256,26 +258,25 @@ def _chunk(name: bytes, content: bytes) -> bytes:
     return len(content).to_bytes(4) + body + zlib.crc32(body).to_bytes(4)
 
 
-def _unpacked(header: Header, content: bytes, enough: int) -> bytes:
+def _unpacked(header: Header, content: bytes) -> bytes:
     """The rows up to the first one that is impossible."""
     decoder = zlib.decompressobj()
-    parts, size = [], 0
-    check = StreamCheck(header)
+    rows = bytearray()
     for start in range(0, len(content), _STREAM_STEP):
         piece = content[start : start + _STREAM_STEP]
-        if not check.feed(piece):
-            # Go closer to the place where it fails.
-            for index in range(len(piece)):
+        before = decoder.copy()
+        try:
+            rows += decoder.decompress(piece, header.total - len(rows))
+        except zlib.error:
+            for value in piece:  # go closer to the place where it fails
                 try:
-                    parts.append(decoder.decompress(piece[index : index + 1]))
+                    rows += before.decompress(bytes((value,)))
                 except zlib.error:
                     break
             break
-        parts.append(decoder.decompress(piece))
-        size += len(parts[-1])
-        if size >= enough:
+        if len(rows) >= header.total:
             break
-    rows = bytearray(b"".join(parts)[: header.total])
+    del rows[header.total :]
     for first, stride, count in header.passes:
         for number, value in enumerate(rows[first : first + stride * count : stride]):
             if value > 4:
@@ -315,6 +316,8 @@ class Session:
         self._version = 1
         self._closed = False
         self._changed = threading.Condition()
+        self._seen: View | None = None
+        """The latest view, because it takes a while to unpack a large picture."""
         self._helpers: _Helpers | None = None
         self._thread = threading.Thread(target=self._run, name="needfix-session", daemon=True)
         self._others = set(multiprocessing.active_children())
@@ -330,6 +333,12 @@ class Session:
             self._closed = True
             self._version += 1
             self._changed.notify_all()
+        self._stop_workers()
+        if self._thread.is_alive():
+            self._thread.join(_CHECK_INTERVAL * 5)
+            self._stop_workers()  # it may just have started new ones
+
+    def _stop_workers(self) -> None:
         if self._helpers:
             self._helpers.close()
         workers = set(multiprocessing.active_children()) - self._others
@@ -337,8 +346,6 @@ class Session:
             worker.terminate()
         for worker in workers:
             worker.join()
-        if self._thread.is_alive():
-            self._thread.join(_CHECK_INTERVAL * 5)
 
     def wait(self, version: int, seconds: float) -> View:
         """The view as soon as it is newer than the version, or when the time is up."""
@@ -395,25 +402,40 @@ class Session:
             self._set(self._again(replace(state, task=Task(deletions, twins, task.points))))
 
     def undo(self, version: int) -> None:
-        """Go back to before the last decision, no matter who made it."""
+        """Go back to before the last decision, no matter who made it.
+
+        When everything is solved, that is the last decision of the person, because the
+        engine would only find the same end again.
+        """
         with self._changed:
             if version != self._version:
                 raise StaleError
-            if not self._history:
+            steps = self._steps_back()
+            if not steps:
                 raise BadActionError(messages.NOTHING_TO_UNDO)
-            state = self._history.pop()
+            state = self._history[-steps]
+            del self._history[-steps:]
+            if self._state.phase is Phase.SOLVED:
+                state = replace(state, late=())
             self._set(replace(state, clear=False) if state.phase is Phase.WORKING else state)
 
     # What the person sees.
 
     def view(self) -> View:
         with self._changed:
-            state, version, undoable = self._state, self._version, bool(self._history)
+            state, version, undoable = self._state, self._version, self._steps_back() > 0
+            if self._seen and self._seen.version == version:
+                return self._seen
+        self._seen = view = self._describe(state, version, undoable)
+        return view
+
+    def _describe(self, state: _State, version: int, undoable: bool) -> View:
         result, puzzle = state.result, state.puzzle
         header = puzzle.problem.header if puzzle else self._header(result)
         cuts = self._finished_cuts(state, header)
         surplus = sum(cut.length for cut in cuts)
         place = broken = broken_at = None
+        gain = state.choices[0].points - state.task.points if state.choices else 0.0
         choices: tuple[Cut, ...] = ()
         if puzzle:
             problem, task = puzzle.problem, state.task
@@ -421,14 +443,15 @@ class Session:
             place = state.base, len(problem.body)
             offsets = [offset for offset, _ in task.deletions]
             rows: Sequence[int | None] = [None] * len(offsets)
+            broken, spot = state.row, state.place
+            if broken is not None:
+                spot = problem.offset_of_row(task.deletions, broken)
             if not problem.header.interlaced:
                 rows = problem.rows_at(task.deletions, offsets)
-                broken, spot = state.row, state.place
-                if broken is not None:
-                    spot = problem.offset_of_row(task.deletions, broken)
-                elif spot is not None:
+                if broken is None and spot is not None:
                     broken = problem.rows_at(task.deletions, [spot])[0]
-                broken_at = None if spot is None else state.base + spot
+            if spot is not None:
+                broken_at = state.base + min(spot, len(problem.body) - 1)
             current = zip(task.deletions, state.owners, rows, strict=True)
             cuts += [
                 Cut(state.base + offset, length, by, False, row)
@@ -442,6 +465,7 @@ class Session:
             (header.width, header.height) if header else None,
             tuple(sorted(cuts, key=lambda cut: cut.offset)),
             choices,
+            bool(choices) and gain < _CLEAR_GAIN,
             broken,
             broken_at,
             surplus,
@@ -483,8 +507,9 @@ class Session:
             content = puzzle.problem.front + body + puzzle.behind
         top = max(0, min(top, header.height - 1))
         bottom = header.height if rows is None else min(header.height, top + max(1, rows))
-        enough = header.total if header.interlaced else bottom * header.passes[0][1]
-        image = _painted(header, others, _unpacked(header, content, enough))
+        if not header.interlaced:
+            header = replace(header, height=bottom)  # the rows below are not needed
+        image = _painted(header, others, _unpacked(header, content))
         image = image.crop((0, top, header.width, bottom))
         if image.width > width:
             image.thumbnail((width, image.height))
@@ -555,6 +580,15 @@ class Session:
             raise BadActionError(messages.NOT_NOW)
         return self._state
 
+    def _steps_back(self) -> int:
+        """How many states an undo takes back, or 0 if there is nothing to go back to."""
+        if self._state.phase is not Phase.SOLVED:
+            return min(1, len(self._history))
+        for steps, state in enumerate(reversed(self._history), 1):
+            if state.phase is not Phase.WORKING:
+                return steps
+        return 0
+
     def _set(self, state: _State) -> None:
         self._state = state
         self._version += 1
@@ -623,7 +657,9 @@ class Session:
         solved = self._finished(state, step.results)
         if solved:
             return solved
-        late = tuple(task for _, task in step.tasks if task.only_finish)
+        # Looking for the last two while the person thinks is in vain if more are left.
+        few = helpers.problem.surplus - sum(n for _, n in state.task.deletions) <= TWO_PIECES
+        late = tuple(task for _, task in step.tasks if task.only_finish and few)
         windows: dict[tuple[object, range], list[Task]] = {}
         for _, task in sorted(step.tasks, key=lambda item: item[0]):
             if task.window:
@@ -631,6 +667,9 @@ class Session:
         groups = list(windows.values())
         if groups and groups[0][0].window:
             state = replace(state, place=self._place(state, groups[0][0].window))
+        else:
+            end = helpers.problem.end_of_unpacking(state.task.deletions)
+            state = replace(state, place=end)
         guesses: list[Task] = []
         for first_group, last_group in ((0, _FIRST_WINDOWS), (_FIRST_WINDOWS, _MORE_WINDOWS)):
             tasks = [task for group in groups[first_group:last_group] for task in group]

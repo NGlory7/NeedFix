@@ -210,7 +210,7 @@ def test_ui_without_flask_explains_the_installation(tmp_path, monkeypatch, capsy
     monkeypatch.setitem(sys.modules, "needfix.ui.app", None)
     monkeypatch.setitem(sys.modules, "flask", None)
     assert main(["ui", str(source)]) == 2
-    assert "needfix[ui]" in capsys.readouterr().err
+    assert 'pip install "flask' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("content", [b"\xff\xd8\xff\xe0 no png", b"nothing known"])

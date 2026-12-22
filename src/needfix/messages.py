@@ -65,7 +65,7 @@ TOO_MANY_INSERTIONS = "Dosya bu kadar çok çöp eklemek için çok küçük."
 UI_HELP = "dosyayı tarayıcıda, sana sorarak onarır; ekranı yalnızca bu bilgisayar açabilir"
 UI_BUDGET_HELP = "sormadan önce kendi başına en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 NO_BROWSER_HELP = "tarayıcıyı açma, yalnızca adresi yaz"
-UI_NOT_INSTALLED = 'Ekran için bir parça eksik. Kurmak için: python -m pip install "needfix[ui]"'
+UI_NOT_INSTALLED = 'Ekran için Flask gerekli. Kurmak için: python -m pip install "flask>=3.1"'
 STALE = "Ekran bu arada değişti, bir daha dene."
 EXISTS = "Bu adda bir dosya zaten var."
 
@@ -108,6 +108,8 @@ UI_TEXTS = {
     "ask_about": "Resim {row}. satırda bozuluyor. Her kare, NeedFix'in bulduğu bir silmenin "
     "sonucunu o satırın çevresinde gösterir.",
     "ask_elsewhere": "Bozulma başka yerdeyse resimde başladığı satıra tıkla.",
+    "ask_unsure": "Adayların hiçbiri belirgin değil. Bir önceki silme yanlış olabilir, onu geri "
+    "al. Ya da resmin gerçekten bozulmaya başladığı satıra tıkla.",
     "choice": "{length} bayt sil",
     "choice_title": "{number}. aday: {length} bayt sil, {place}",
     "more": "{count} aday daha göster",

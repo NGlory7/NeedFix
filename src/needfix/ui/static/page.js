@@ -61,9 +61,11 @@ function picture(query) {
   return pictures.get(path);
 }
 
+/* Pictures of the old view may still be loading, so they are released a little later. */
 function forgetPictures() {
-  for (const address of pictures.values()) address.then(URL.revokeObjectURL, () => {});
+  const old = [...pictures.values()];
   pictures.clear();
+  setTimeout(() => old.forEach((address) => address.then(URL.revokeObjectURL, () => {})), 5000);
 }
 
 /* --- helpers -------------------------------------------------------------- */
@@ -333,7 +335,7 @@ function drawPanel() {
     startOwn();
     draw();
   };
-  const hint = element("p", "hint", texts.ask_elsewhere);
+  const hint = element("p", "hint", view.unsure ? texts.ask_unsure : texts.ask_elsewhere);
 
   if (view.phase === "solved") {
     title.textContent = texts.done;
