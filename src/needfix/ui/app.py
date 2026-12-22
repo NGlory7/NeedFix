@@ -6,6 +6,7 @@ contains, and must name this computer as its host.
 """
 
 import secrets
+import threading
 import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict
@@ -18,6 +19,7 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 
 from needfix import messages
 from needfix.files import NeedFixError
+from needfix.formats import Outcome
 from needfix.session import Session, StaleError
 
 ADDRESS = "127.0.0.1"
@@ -40,6 +42,7 @@ type Save = Callable[[bytes, bool], Path]
 def create_app(session: Session, token: str, save: Save, name: str) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = _MOST_BODY
+    saving = threading.Lock()
 
     @app.before_request
     def check() -> None:
@@ -151,8 +154,12 @@ def create_app(session: Session, token: str, save: Save, name: str) -> Flask:
         force = body().get("force", False)
         if not isinstance(force, bool):
             abort(400)
-        result = session.output()
-        return jsonify(path=str(save(result.data, force)), outcome=result.outcome)
+        with saving:  # two at once would get in each other's way
+            result = session.output()
+            if result.outcome is Outcome.FAILED:
+                raise NeedFixError(messages.NO_PICTURE)
+            path = save(result.data, force)
+        return jsonify(path=str(path), outcome=result.outcome)
 
     return app
 

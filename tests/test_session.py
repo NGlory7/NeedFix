@@ -2,11 +2,13 @@ import io
 import multiprocessing
 import random
 import time
+import tracemalloc
+import zlib
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from images import photo, png, png_of_kind
+from images import chunk, photo, png, png_of_kind
 from PIL import Image
 
 from needfix.crc import remove
@@ -371,3 +373,144 @@ def test_a_rough_cut_is_corrected_in_the_end(session_of):
             view = cut_by_hand(session, view, piece)
     assert view.phase is Phase.SOLVED and session.output().data == PHOTO
     assert len(view.cuts) == 4
+
+
+# --- found by the independent review ----------------------------------------
+
+
+def two_damaged_chunks(first=2, second=5):
+    original = png_of_kind("sixteen-bit", 200, 90, idat_size=9000)
+    regions = [r for r in analyze(FileType.PNG, original).regions if "IDAT" in r.label]
+    spots = [regions[1].offset + 8 + 1300 * k for k in range(1, first + 1)]
+    spots += [regions[3].offset + 8 + 1300 * k for k in range(1, second + 1)]
+    data, junk = with_junk(original, spots, 3)
+    return original, regions, data, junk
+
+
+@pytest.mark.parametrize("seed", [18, 41])
+def test_an_accidental_crc_is_no_dead_end(session_of, seed):
+    """In a small chunk with several pieces, wrong deletions can have the right CRC too."""
+    original = photo(4000, 150, 8192)
+    regions = [r for r in analyze(FileType.PNG, original).regions if "IDAT" in r.label]
+    rng = random.Random(seed)
+    region = regions[rng.randrange(1, len(regions) - 1)]
+    inside = range(region.offset + 108, region.offset + region.length - 54)
+    data, junk = with_junk(original, rng.sample(inside, 5), seed)
+    session = session_of(data, budget=0.05, jobs=2)
+    view = settled(session)
+    for piece in junk:
+        if view.phase is not Phase.SOLVED and piece not in pairs(view):
+            view = cut_by_hand(session, view, piece)
+    assert view.phase is Phase.SOLVED and session.output().data == original
+
+
+def pairs(view):
+    return [(cut.offset, cut.length) for cut in view.cuts]
+
+
+def test_undo_takes_a_finished_chunk_back(session_of):
+    original, regions, data, junk = two_damaged_chunks(first=4, second=4)
+    session = session_of(data, budget=0.1)
+    view = settled(session)
+    first = view.place
+    for piece in junk[:2]:
+        view = cut_by_hand(session, view, piece)
+    assert view.place != first  # the CRC found the other two, and the next chunk is asked about
+    session.undo(view.version)
+    view = settled(session)
+    time.sleep(1)
+    assert session.view().place == first and pairs(session.view()) == junk[:2]
+    # The same solution is found again as soon as the person agrees with a part of it.
+    view = cut_by_hand(session, session.view(), junk[2])
+    assert view.place != first and set(junk[:4]) <= set(pairs(view))
+
+
+def test_saving_early_keeps_everything_that_is_known(session_of, monkeypatch):
+    original, regions, data, junk = two_damaged_chunks()
+    session = session_of(data, budget=5)
+    view = cut_by_hand(session, settled(session), junk[2])
+
+    def no_search(*args, **options):
+        raise AssertionError("everything is known already")
+
+    monkeypatch.setattr("needfix.session.repair_with_puzzle", no_search)
+    result = session.output()
+    known = regions[3].offset + 8 + 2500  # the next junk is behind it
+    assert result.data[:33] == original[:33]
+    parts = [r for r in analyze(FileType.PNG, result.data).regions if "IDAT" in r.label]
+    saved, right = (
+        b"".join(file[r.offset + 8 : r.offset + r.length - 4] for r in found)
+        for file, found in ((result.data, parts), (original, regions))
+    )
+    assert saved[: 3 * 9000 + 2500] == right[: 3 * 9000 + 2500] and known
+    assert all(part.healthy for part in parts) and result.outcome is Outcome.PARTIAL
+    assert len(view.cuts) == 3  # also the two in the chunk that the engine solved
+
+
+def test_a_complete_picture_is_not_called_hopeless(session_of):
+    original = png(80, 60, extra=[(b"tEXt", b"Comment\0some text that got damaged")])
+    place = original.index(b"tEXt")
+    data = bytearray(original)
+    data[place + 10] ^= 0x55
+    data[place + 15] ^= 0x11
+    session = session_of(bytes(data), budget=5)
+    view = settled(session)
+    assert view.phase is Phase.OPENS and view.outcome is Outcome.OPENS
+    assert session.output().outcome is Outcome.OPENS
+
+
+def test_deleting_more_than_is_left_is_no_error(session_of):
+    data, junk = with_junk(png_of_kind("sixteen-bit"), [600, 1000, 1400, 1800], 2)
+    session = session_of(data, budget=0.1)
+    view = cut_by_hand(session, settled(session), junk[0])
+    for length in (view.surplus - junk[0][1], view.surplus):
+        view = cut_by_hand(session, view, (3000, length))
+        assert view.error is None and view.phase is Phase.STUCK
+        session.undo(view.version)
+        view = settled(session)
+
+
+def test_an_error_is_forgotten_after_the_next_decision(session_of, monkeypatch):
+    data, junk = with_junk(png_of_kind("sixteen-bit"), [600, 1000, 1400, 1800, 2200], 2)
+    session = session_of(data, budget=0.1)
+    view = settled(session)
+    real = session._think
+    monkeypatch.setattr(session, "_think", lambda state, current: 1 / 0)
+    view = cut_by_hand(session, view, junk[0])
+    assert view.error and view.phase is Phase.STUCK
+    monkeypatch.setattr(session, "_think", real)
+    assert cut_by_hand(session, view, junk[1]).error is None
+
+
+@pytest.mark.parametrize("kind", ["palette", "grey-alpha", "rgb"])
+def test_pictures_are_painted_strip_by_strip(session_of, monkeypatch, kind):
+    monkeypatch.setattr("needfix.painting._STRIP_BYTES", 700)
+    original = png(90, 70) if kind == "rgb" else png_of_kind(kind)
+    session = session_of(original)
+    settled(session)
+    with Image.open(io.BytesIO(original)) as image:
+        real = image.convert("RGBA")
+    with Image.open(io.BytesIO(session.picture())) as shown:
+        assert shown.tobytes() == real.tobytes()
+    with Image.open(io.BytesIO(session.picture(top=33, rows=20))) as shown:
+        assert shown.tobytes() == real.crop((0, 33, 90, 53)).tobytes()
+    with Image.open(io.BytesIO(session.picture(width=30))) as shown:
+        assert shown.size == (30, 24)
+
+
+def test_a_huge_picture_does_not_fill_the_memory(session_of):
+    """A small file can hold a picture of many megapixels."""
+    size = 7000
+    packed = zlib.compress(bytes((3 * size + 1) * size), 9)
+    head = size.to_bytes(4) + size.to_bytes(4) + b"\x08\x02\x00\x00\x00"
+    data = png()[:8] + chunk(b"IHDR", head) + chunk(b"IDAT", packed) + chunk(b"IEND", b"")
+    session = session_of(data, budget=20)
+    assert settled(session).phase is Phase.SOLVED
+    tracemalloc.start()
+    try:
+        with Image.open(io.BytesIO(session.picture())) as shown:
+            assert shown.width == 1400
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 60_000_000  # unpacked, the picture has 147 million bytes

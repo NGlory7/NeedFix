@@ -58,6 +58,7 @@ OUTSIDE_OF_THE_PICTURE = "Böyle bir satır yok."
 CANNOT_PUT_BACK = "Bu baytlar geri konamaz, sağlaması tutan bir bölümde duruyorlar."
 NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
 NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
+TOO_LARGE_TO_SHOW = "Resim önizleme için çok büyük."
 UNEXPECTED = "Beklenmeyen bir hata oldu. Dosyan değişmedi."
 TOO_MANY_INSERTIONS = "Dosya bu kadar çok çöp eklemek için çok küçük."
 
@@ -135,6 +136,9 @@ UI_TEXTS = {
     "hopeless_about": "Fazla bayt kalmamış, baytların üzerine yazılmış ya da başlık okunamıyor. "
     "Açılan kısmı kaydedebilirsin.",
     # the end
+    "opens": "Resmin tamamı açılıyor",
+    "opens_about": "Ama dosyanın tamamı kanıtlanamadı: resmin dışındaki bir parça onarılamadı ya "
+    "da atlandı. Hangisi olduğunu needfix repair yazar.",
     "done": "Doğrulandı",
     "done_about": "Resim baştan sona açılıyor ve {total} sağlama toplamının {passed} tanesi de "
     "tutuyor.",

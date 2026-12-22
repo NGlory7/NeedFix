@@ -19,6 +19,8 @@ let focus = 0; // the first byte of interest
 let aimed = null; // the row that the keyboard points at
 let dragFrom = null;
 let busy = false;
+let saving = false;
+let returnFocus = false; // whether the buttons in use were replaced by new ones
 
 /* --- talking to the program ---------------------------------------------- */
 
@@ -76,6 +78,7 @@ const place = (offset) => "0x" + offset.toString(16).toUpperCase().padStart(8, "
 const same = (a, b) => a && b && a.offset === b.offset && a.length === b.length;
 const inside = (i, piece) => i >= piece.offset && i < piece.offset + piece.length;
 const working = () => view.phase === "working" || busy;
+const complete = () => view.phase === "solved" || view.phase === "opens";
 const rowText = (row) => row + 1;
 
 function element(name, className, text) {
@@ -120,6 +123,9 @@ const undo = () => view.can_undo && !busy && act("/api/undo", {});
 const lookAt = (row) => view.can_guess && !working() && act("/api/look", { row });
 
 async function save(force) {
+  if (saving) return;
+  saving = true;
+  drawTop();
   try {
     const { path, outcome } = await (await ask("/api/save", { force })).json();
     note(say(outcome === "verified" ? "saved" : "saved_partial", { path }));
@@ -130,6 +136,9 @@ async function save(force) {
     }
     const cancel = button(texts.cancel, "", () => ($("note").hidden = true));
     note(error.message, button(texts.overwrite, "", () => save(true)), cancel);
+  } finally {
+    saving = false;
+    drawTop();
   }
 }
 
@@ -151,7 +160,7 @@ function take(next) {
     startOwn();
   }
   if (view.broken_at !== null && !selected) focus = view.broken_at;
-  if (before && before.phase !== view.phase && view.phase === "solved") focus = 0;
+  if (before && before.phase !== view.phase && complete()) focus = 0;
   draw();
 }
 
@@ -206,9 +215,9 @@ function drawTop() {
   const done = view.phase === "solved";
   document.body.classList.toggle("done", done);
   $("undo").disabled = !view.can_undo || busy;
-  $("save").textContent = done ? texts.save : texts.save_as_is;
-  $("save").className = done ? "solid" : "plain";
-  $("save").disabled = view.outcome === "failed" && !view.cuts.length;
+  $("save").textContent = complete() ? texts.save : texts.save_as_is;
+  $("save").className = complete() ? "solid" : "plain";
+  $("save").disabled = saving || !view.size;
 }
 
 /* --- drawing: the picture -------------------------------------------------- */
@@ -229,7 +238,7 @@ async function drawPicture() {
   const key = JSON.stringify(query);
   wanted = key;
   $("caption").textContent =
-    view.phase === "solved"
+    complete()
       ? texts.caption_done
       : shown !== null
         ? say("caption_cut", view.cuts[shown])
@@ -255,21 +264,28 @@ function drawMarks() {
   $("aim").hidden = true;
   if (!view.size) return;
   const height = view.size[1];
-  const taken = [];
+  const marks = [];
   const mark = (row, notch, name) => {
-    let top = (row / height) * 100;
-    while (taken.some((other) => Math.abs(other - top) < 7)) top += 7;
-    taken.push(top);
-    notch.style.top = top + "%";
     notch.dataset.mark = name;
-    frame.append(notch);
-    if (hadFocus === name) notch.focus();
+    marks.push([(row / height) * 100, notch]);
+  };
+  /* Marks keep a distance, but never leave the picture, however many there are. */
+  const spread = () => {
+    marks.sort((a, b) => a[0] - b[0]);
+    const gap = Math.min(7, 100 / marks.length);
+    let top = -gap;
+    marks.forEach((one) => (one[0] = top = Math.max(one[0], top + gap)));
+    marks.forEach(([wish, notch], i) => {
+      notch.style.top = Math.min(wish, 100 - (marks.length - 1 - i) * gap) + "%";
+      frame.append(notch);
+      if (hadFocus === notch.dataset.mark) notch.focus();
+    });
   };
   const done = view.phase === "solved";
   view.cuts.forEach((one, index) => {
     if (one.row === null) return;
     const text = say(done ? "proven_label" : "cut_label", one);
-    const notch = button(text, "notch" + (done || one.final ? " sure" : ""), () => {
+    const notch = button(text, "notch" + (done ? " sure" : ""), () => {
       shown = shown === index ? null : index;
       if (shown !== null) focus = one.offset;
       draw();
@@ -281,7 +297,10 @@ function drawMarks() {
     mark(one.row, notch, "cut" + index);
   });
   const broken = aimed ?? view.broken_row;
-  if (done || broken === null) return;
+  if (complete() || broken === null) {
+    spread();
+    return;
+  }
   $("fault").hidden = false;
   $("fault").style.top = (broken / height) * 100 + "%";
   const notch = button("?", "notch ask", () => {});
@@ -305,6 +324,7 @@ function drawMarks() {
     };
   }
   mark(broken, notch, "broken");
+  spread();
 }
 
 const rowUnder = (event) => {
@@ -321,7 +341,7 @@ function drawPanel() {
   const row = element("div", "row");
   const title = element("h2");
   const about = element("p");
-  panel.className = "ask-panel" + (view.phase === "solved" ? " result" : "");
+  panel.className = "ask-panel" + (complete() ? " result" : "");
   if (working()) {
     const wait = element("div", "work", texts[view.size ? "working" : "working_first"]);
     if (view.broken_row !== null) {
@@ -337,9 +357,11 @@ function drawPanel() {
   };
   const hint = element("p", "hint", view.unsure ? texts.ask_unsure : texts.ask_elsewhere);
 
-  if (view.phase === "solved") {
-    title.textContent = texts.done;
-    about.textContent = say("done_about", { passed: view.checks[0], total: view.checks[1] });
+  if (complete()) {
+    const [passed, total] = view.checks;
+    const proven = view.phase === "solved";
+    title.textContent = proven ? texts.done : texts.opens;
+    about.textContent = proven ? say("done_about", { passed, total }) : texts.opens_about;
     const log = element("ol", "log");
     view.cuts.forEach((one, index) => {
       const line = element("li");
@@ -351,7 +373,7 @@ function drawPanel() {
       );
       log.append(line);
     });
-    row.append(button(texts.save_clean, "solid", () => save(false)));
+    row.append(button(proven ? texts.save_clean : texts.save, "solid", () => save(false)));
     panel.replaceChildren(title, about, log, row, element("p", "keys", texts.original_stays));
     return;
   }
@@ -447,9 +469,9 @@ const perLine = () => (innerWidth < 620 ? 8 : innerWidth < 1080 ? 16 : 24);
 
 async function drawBytes() {
   const cutShown = shown === null ? null : view.cuts[shown];
-  const editing = !cutShown && selected && !working() && view.phase !== "solved";
+  const editing = !cutShown && selected && !working() && !complete();
   $("startStep").hidden = $("lengthStep").hidden = !editing;
-  $("putBack").hidden = !cutShown || cutShown.final || view.phase === "solved";
+  $("putBack").hidden = !cutShown || cutShown.final || complete();
   const current = cutShown || (editing ? selected : null);
   const key = cutShown ? "hex_deleted" : "hex_chosen";
   $("hexTitle").textContent = current
@@ -507,6 +529,7 @@ function turn(lines) {
 
 function draw() {
   const choice = document.activeElement?.dataset?.choice;
+  returnFocus ||= $("panel").contains(document.activeElement);
   drawTop();
   drawPanel();
   drawPicture();
@@ -515,6 +538,13 @@ function draw() {
   if (choice !== undefined) {
     $("panel").querySelector(`[data-choice="${picked}"]`)?.focus();
   }
+  /* Whoever uses the keyboard goes on where the last question was answered. */
+  const next = $("panel").querySelector("[aria-checked=true], .solid, .plain");
+  if (document.activeElement !== document.body) returnFocus = false;
+  else if (returnFocus && next) next.focus({ preventScroll: true });
+  /* Screen readers hear the question once, not every change in the panel. */
+  const words = [...$("panel").querySelectorAll("h2, .work, h2 + p")].map((e) => e.textContent);
+  if ($("news").textContent !== words.join(". ")) $("news").textContent = words.join(". ");
 }
 
 const byteUnder = (event) => {
@@ -553,7 +583,7 @@ function listen() {
 
   $("hex").onpointerdown = (event) => {
     const at = byteUnder(event);
-    if (at === null || working() || !view.place || view.phase === "solved") return;
+    if (at === null || working() || !view.place) return;
     const [first, length] = view.place;
     if (at < first || at >= first + length) return;
     dragFrom = at;

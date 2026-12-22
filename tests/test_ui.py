@@ -25,7 +25,7 @@ GETS = ["/api/start", "/api/view", "/api/bytes?start=0&count=16", "/api/picture"
 POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/undo", "/api/save"]
 
 
-def damaged(original, offsets=(600, 1000, 1400, 1800, 2200)):
+def damaged(original, offsets=(2000, 2500, 3000, 3500, 4000)):
     junk = []
     for index, offset in enumerate(offsets):
         junk.append((offset + 9 * index, 9))
@@ -285,3 +285,31 @@ def test_page_names_its_buttons(screen):
     for button in re.findall(r"<button[^>]*>([^<]*)</button>", page):
         assert button.strip() or 'id="save"' in page  # the script names this one
     assert page.count('aria-label=""') == 0
+
+
+def test_two_saves_at_once_do_not_collide(screen):
+    screen.view()
+    answers = []
+
+    def save():
+        client = screen.app.test_client()
+        address = "http://127.0.0.1:5000"
+        answer = client.post("/api/save", json={}, headers=KEY, base_url=address)
+        answers.append(answer.status_code)
+
+    threads = [threading.Thread(target=save) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(answers) == [200, 409, 409, 409] and screen.output.exists()
+
+
+def test_nothing_is_saved_when_no_picture_opens(tmp_path):
+    screen = Screen(png()[:8] + bytes(200), tmp_path)
+    try:
+        screen.view()
+        assert screen.post("/api/save", force=True).status_code == 400
+        assert not screen.output.exists()
+    finally:
+        screen.session.close()

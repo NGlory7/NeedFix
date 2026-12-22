@@ -8,7 +8,7 @@ import zlib
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from itertools import islice
+from itertools import islice, takewhile
 
 from PIL import Image
 
@@ -583,7 +583,7 @@ def _moved(edits: Iterable[Edit], offset: int, probable: bool = False) -> list[E
     return [replace(e, evidence=Evidence.PROBABLE) for e in moved] if probable else moved
 
 
-def _merged(edits: list[Edit]) -> tuple[Edit, ...]:
+def _merged(edits: Iterable[Edit]) -> tuple[Edit, ...]:
     """In order, with insertions at the same place joined to one."""
     result: list[Edit] = []
     for edit in sorted(edits, key=lambda edit: (edit.offset, edit.length)):
@@ -604,6 +604,10 @@ class Puzzle:
     problem: ManyPieces
     behind: bytes
     """What the later chunks contain, damaged or not."""
+    region: Region
+    """The whole chunk, with the junk around it."""
+    others: tuple[Edit, ...] = ()
+    """What the repair changed in the rest of the file."""
 
 
 class _Repair:
@@ -620,6 +624,8 @@ class _Repair:
         self.has_end = False
         self.solved_picture = False
         self.puzzle: Puzzle | None = None
+        self.rough: list[Edit] = []
+        """The edits that only make the damaged chunk of the puzzle readable."""
 
     def run(self) -> RepairResult:
         end, parts = _parts(self.data, _share(self.deadline, 10))
@@ -741,6 +747,12 @@ class _Repair:
         self.solved_picture = True
         header = Header.parse(fix.content) if fix else None
         self._apply_picture(units, choice, proven, header)
+        if not proven and len(choice) == len(units):
+            # Every chunk seems right, but the picture is not. Some CRC may fit by accident.
+            index = max(range(len(units)), key=lambda index: choice[index].chance)
+            if choice[index].chance > _MAX_CHANCE:
+                front = b"".join(chosen.content for chosen in choice[:index])
+                self._hand_over(units[index].parts[0], front, units[index + 1 :], header)
         if fix is None:
             self.unsolved.append(part.region)
         else:
@@ -761,9 +773,11 @@ class _Repair:
             if fix is None:
                 self.unsolved.append(part.region)
                 front = b"".join(chosen.content for chosen in choice[:index])
+                edits = _moved(self._salvaged(unit, header, front), part.region.offset)
                 if index == len(choice):
                     self._hand_over(part, front, units[index + 1 :], header)
-                self.edits += _moved(self._salvaged(unit, header, front), part.region.offset)
+                    self.rough = edits
+                self.edits += edits
                 continue
             unsure = not proven and fix.chance > _MAX_CHANCE
             edits = _moved(fix.edits, part.region.offset, probable=unsure)
@@ -781,7 +795,10 @@ class _Repair:
         if many:
             frame, problem = many
             behind = b"".join(other.raw[8:-4] for unit in later for other in unit.parts)
-            self.puzzle = Puzzle(part.region.offset + frame.body, problem, behind)
+            healthy = list(takewhile(lambda unit: unit.healthy, later))
+            problem.behind = b"".join(o.raw[8:-4] for unit in healthy for o in unit.parts)
+            problem.final = len(healthy) == len(later)
+            self.puzzle = Puzzle(part.region.offset + frame.body, problem, behind, part.region)
 
     @staticmethod
     def _proven(edit: Edit, region: Region) -> Edit:
@@ -812,14 +829,30 @@ class _Repair:
         return better
 
     def _result(self) -> RepairResult:
-        edits = _merged(self.edits)
-        repaired = apply_edits(self.data, edits)
-        outcome, passed, total = verify(repaired)
-        unsure = any(edit.evidence is not Evidence.CERTAIN for edit in edits)
-        if outcome is Outcome.VERIFIED and (unsure or self.unsolved):
-            outcome = Outcome.OPENS
-        unsolved = tuple(sorted(self.unsolved, key=lambda region: region.offset))
-        return RepairResult(outcome, repaired, edits, unsolved, passed, total)
+        if self.puzzle:
+            region, rough = self.puzzle.region, {id(edit) for edit in self.rough}
+            others = tuple(
+                edit
+                for edit in self.edits
+                if id(edit) not in rough
+                and (
+                    edit.offset + edit.length <= region.offset
+                    or edit.offset >= region.offset + region.length
+                )
+            )
+            self.puzzle = replace(self.puzzle, others=others)
+        return _judged(self.data, self.edits, self.unsolved)
+
+
+def _judged(data: bytes, edits: Iterable[Edit], unsolved: Iterable[Region]) -> RepairResult:
+    edits = _merged(edits)
+    unsolved = tuple(sorted(unsolved, key=lambda region: region.offset))
+    repaired = apply_edits(data, edits)
+    outcome, passed, total = verify(repaired)
+    unsure = any(edit.evidence is not Evidence.CERTAIN for edit in edits)
+    if outcome is Outcome.VERIFIED and (unsure or unsolved):
+        outcome = Outcome.OPENS
+    return RepairResult(outcome, repaired, edits, unsolved, passed, total)
 
 
 def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
@@ -837,3 +870,13 @@ def repair_with_puzzle(
     work = _Repair(data, deadline, jobs)
     result = work.run()
     return result, None if result.outcome is Outcome.VERIFIED else work.puzzle
+
+
+def repaired_so_far(
+    data: bytes, result: RepairResult, puzzle: Puzzle, deletions: Deletions
+) -> RepairResult:
+    """The result with other deletions in the chunk of the puzzle, without any search."""
+    region = puzzle.region
+    raw = data[region.offset : region.offset + region.length]
+    rough = _moved(_salvage(raw, deletions), region.offset)
+    return _judged(data, [*puzzle.others, *rough], result.unsolved)

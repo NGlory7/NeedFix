@@ -84,6 +84,7 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
 .note { background: var(--ink); color: #fff; padding: 9px 24px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; overflow-wrap: anywhere; }
 .note button { background: #fff; color: var(--ink); border: 0; border-radius: 3px; padding: 5px 12px; font-weight: 600; }
 [hidden] { display: none !important; }
+.unseen { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 960px) {
   .desk { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-inline: 14px; }

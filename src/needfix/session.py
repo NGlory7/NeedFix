@@ -11,26 +11,24 @@ import io
 import multiprocessing
 import threading
 import time
-import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from PIL import Image
-
 from needfix import messages
 from needfix.crc import Deletions, remove
 from needfix.edits import Edit, EditKind, Evidence
 from needfix.files import NeedFixError
 from needfix.formats.base import Outcome, RepairResult
-from needfix.formats.png import SIGNATURE, analyze
+from needfix.formats.png import analyze
 from needfix.formats.png_many import TWIN_REACH, TWO_PIECES, ManyPieces, Task
-from needfix.formats.png_repair import Puzzle, repair_with_puzzle
+from needfix.formats.png_repair import Puzzle, repair_with_puzzle, repaired_so_far
 from needfix.formats.png_search import LENGTHS
 from needfix.formats.png_stream import Header, StreamCheck
 from needfix.identify import FileType
+from needfix.painting import paint
 from needfix.search import Step
 from needfix.workers import CONTEXT, DEFAULT_JOBS, MAX_JOBS, ignore_interrupts
 
@@ -61,7 +59,12 @@ class Phase(StrEnum):
     WORKING = "working"
     ASKING = "asking"
     STUCK = "stuck"
+    OPENS = "opens"
+    """The whole picture opens, but something else in the file cannot be proven."""
     SOLVED = "solved"
+
+
+_COMPLETE = (Phase.OPENS, Phase.SOLVED)
 
 
 class By(StrEnum):
@@ -206,6 +209,10 @@ class _Helpers:
 # --- places ------------------------------------------------------------------
 
 
+type _Solution = frozenset[tuple[int, int]]
+"""All deletions in one chunk, counted in the damaged file."""
+
+
 def _pairs(cuts: Iterable[Cut]) -> Deletions:
     return tuple((cut.offset, cut.length) for cut in cuts)
 
@@ -250,55 +257,6 @@ def _rows_in_file(data: bytes, header: Header, places: Sequence[int]) -> list[in
     return rows
 
 
-# --- pictures ----------------------------------------------------------------
-
-
-def _chunk(name: bytes, content: bytes) -> bytes:
-    body = name + content
-    return len(content).to_bytes(4) + body + zlib.crc32(body).to_bytes(4)
-
-
-def _unpacked(header: Header, content: bytes) -> bytes:
-    """The rows up to the first one that is impossible."""
-    decoder = zlib.decompressobj()
-    rows = bytearray()
-    for start in range(0, len(content), _STREAM_STEP):
-        piece = content[start : start + _STREAM_STEP]
-        before = decoder.copy()
-        try:
-            rows += decoder.decompress(piece, header.total - len(rows))
-        except zlib.error:
-            for value in piece:  # go closer to the place where it fails
-                try:
-                    rows += before.decompress(bytes((value,)))
-                except zlib.error:
-                    break
-            break
-        if len(rows) >= header.total:
-            break
-    del rows[header.total :]
-    for first, stride, count in header.passes:
-        for number, value in enumerate(rows[first : first + stride * count : stride]):
-            if value > 4:
-                return bytes(rows[: first + number * stride])
-    return bytes(rows)
-
-
-def _painted(header: Header, others: bytes, rows: bytes) -> Image.Image:
-    """The picture with transparent rows where nothing could be unpacked."""
-    size = header.width.to_bytes(4) + header.height.to_bytes(4)
-    kind = bytes((header.depth, header.colour, 0, 0, header.interlaced))
-    packed = zlib.compress(rows + bytes(header.total - len(rows)), 0)
-    file = SIGNATURE + _chunk(b"IHDR", size + kind) + others
-    file += _chunk(b"IDAT", packed) + _chunk(b"IEND", b"")
-    with Image.open(io.BytesIO(file)) as image:
-        picture = image.convert("RGBA")
-    if not header.interlaced:
-        known = len(rows) // header.passes[0][1]
-        picture.paste((0, 0, 0, 0), (0, known, header.width, header.height))
-    return picture
-
-
 # --- the session -------------------------------------------------------------
 
 
@@ -316,6 +274,9 @@ class Session:
         self._version = 1
         self._closed = False
         self._changed = threading.Condition()
+        self._painting = threading.Lock()
+        self._rejected: frozenset[_Solution] = frozenset()
+        """Solutions that the checksum of a chunk allows and the person has taken back."""
         self._seen: View | None = None
         """The latest view, because it takes a while to unpack a large picture."""
         self._helpers: _Helpers | None = None
@@ -404,8 +365,9 @@ class Session:
     def undo(self, version: int) -> None:
         """Go back to before the last decision, no matter who made it.
 
-        When everything is solved, that is the last decision of the person, because the
-        engine would only find the same end again.
+        When the picture is complete, that is the last decision of the person, because the
+        engine would only find the same end again. A chunk that was finished before is
+        open again, and the engine does not finish it in the same way.
         """
         with self._changed:
             if version != self._version:
@@ -415,8 +377,10 @@ class Session:
                 raise BadActionError(messages.NOTHING_TO_UNDO)
             state = self._history[-steps]
             del self._history[-steps:]
-            if self._state.phase is Phase.SOLVED:
+            if self._state.phase in _COMPLETE:
                 state = replace(state, late=())
+            elif solution := frozenset(_pairs(self._state.fixed)) - {*_pairs(state.fixed)}:
+                self._rejected |= {solution}
             self._set(replace(state, clear=False) if state.phase is Phase.WORKING else state)
 
     # What the person sees.
@@ -507,12 +471,8 @@ class Session:
             content = puzzle.problem.front + body + puzzle.behind
         top = max(0, min(top, header.height - 1))
         bottom = header.height if rows is None else min(header.height, top + max(1, rows))
-        if not header.interlaced:
-            header = replace(header, height=bottom)  # the rows below are not needed
-        image = _painted(header, others, _unpacked(header, content))
-        image = image.crop((0, top, header.width, bottom))
-        if image.width > width:
-            image.thumbnail((width, image.height))
+        with self._painting:  # one after the other, because each one takes much memory
+            image = paint(header, others, content, top, bottom, max(1, width))
         buffer = io.BytesIO()
         image.save(buffer, "PNG", compress_level=1)
         return buffer.getvalue()
@@ -521,12 +481,12 @@ class Session:
         """The file as it is now. Its edits count from the file without the cuts."""
         with self._changed:
             state = self._state
-        if state.phase is Phase.SOLVED and state.result:
+        data = remove(self.data, _pairs(state.fixed))
+        if state.result is None:  # the rest was not examined yet
+            return repair_with_puzzle(data, time.monotonic() + _SAVE_SECONDS)[0]
+        if state.puzzle is None:
             return state.result
-        cuts = _pairs(state.fixed)
-        for offset, length in state.task.deletions:
-            cuts = _joined(cuts, state.base + offset, length)
-        return repair_with_puzzle(remove(self.data, cuts), time.monotonic() + _SAVE_SECONDS)[0]
+        return repaired_so_far(data, state.result, state.puzzle, state.task.deletions)
 
     @staticmethod
     def _content(data: bytes) -> tuple[bytes, bytes]:
@@ -555,9 +515,15 @@ class Session:
         if result:
             edits = [e for e in result.edits if e.kind is EditKind.DELETE]
         if state.puzzle:
-            end = state.puzzle.offset + len(state.puzzle.problem.body)
-            inside = range(state.puzzle.offset, end)
-            edits = [e for e in edits if e.offset not in inside and e.evidence is Evidence.CERTAIN]
+            # In front of the chunk everything is decided, because the picture that is to be
+            # seen depends on it. Behind it, only what is certain.
+            region, unsolved = state.puzzle.region, result.unsolved if result else ()
+            edits = [
+                e
+                for e in edits
+                if (e.offset < region.offset or e.evidence is Evidence.CERTAIN)
+                and not any(r.offset <= e.offset < r.offset + r.length for r in (region, *unsolved))
+            ]
         pairs = _pairs(fixed)
         cuts = [replace(cut, final=True) for cut in fixed]
         cuts += [Cut(_with_removed(e.offset, pairs), e.length, By.ENGINE, True) for e in edits]
@@ -582,7 +548,7 @@ class Session:
 
     def _steps_back(self) -> int:
         """How many states an undo takes back, or 0 if there is nothing to go back to."""
-        if self._state.phase is not Phase.SOLVED:
+        if self._state.phase not in _COMPLETE:
             return min(1, len(self._history))
         for steps, state in enumerate(reversed(self._history), 1):
             if state.phase is not Phase.WORKING:
@@ -598,11 +564,28 @@ class Session:
     def _again(state: _State, row: int | None = None) -> _State:
         """Search again, but leave the decision to the person."""
         return replace(
-            state, phase=Phase.WORKING, choices=(), late=(), row=row, place=None, clear=False
+            state,
+            phase=Phase.WORKING,
+            choices=(),
+            late=(),
+            row=row,
+            place=None,
+            clear=False,
+            error=None,
         )
 
     def _accept(self, state: _State, task: Task, by: By) -> None:
         self._history.append(state)
+        offset, length = _new_piece(state.task.deletions, task.deletions)
+        # Whoever makes a cut agrees with the solutions that contain it.
+        self._rejected = frozenset(
+            solution
+            for solution in self._rejected
+            if not any(
+                size == length and abs(place - state.base - offset) < TWIN_REACH
+                for place, size in solution
+            )
+        )
         known = dict(zip(state.task.deletions, state.owners, strict=True))
         owners = tuple(known.get(piece, by) for piece in task.deletions)
         state = replace(self._again(state), task=task, owners=owners, clear=True)
@@ -703,13 +686,22 @@ class Session:
         if result.outcome is Outcome.VERIFIED:
             return _State(Phase.SOLVED, state.fixed, result)
         if puzzle is None:
-            return _State(Phase.STUCK, state.fixed, result)
+            phase = Phase.OPENS if result.outcome is Outcome.OPENS else Phase.STUCK
+            return _State(phase, state.fixed, result)
         base = _with_removed(puzzle.offset, pairs)
         return _State(Phase.WORKING, state.fixed, result, puzzle, base)
 
     def _finished(self, state: _State, results: Sequence[Deletions]) -> _State | None:
         """Go on with the rest of the file if the checksum of the chunk is right."""
-        if not results:
+        solution = next(
+            (
+                result
+                for result in results
+                if frozenset((state.base + o, n) for o, n in result) not in self._rejected
+            ),
+            None,
+        )
+        if solution is None:
             return None
         task = state.task
         known = [
@@ -723,7 +715,7 @@ class Session:
                     return by
             return By.CHECKSUM
 
-        cuts = [Cut(state.base + o, length, owner(o, length)) for o, length in results[0]]
+        cuts = [Cut(state.base + o, length, owner(o, length)) for o, length in solution]
         fixed = sorted((*state.fixed, *cuts), key=lambda cut: cut.offset)
         return _State(fixed=tuple(fixed))
 

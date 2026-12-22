@@ -147,6 +147,10 @@ class ManyPieces:
     name: bytes
     crc: int
     deadline: float
+    behind: bytes = b""
+    """The healthy picture data behind the chunk. It must go on unpacking there."""
+    final: bool = False
+    """Whether that is all, so that the picture must be complete then."""
     parts: int = 1
     """In how many tasks the guesses for one window are split."""
 
@@ -205,8 +209,8 @@ class ManyPieces:
     def _continue(self, task: Task, data: bytes) -> Step[Task, Deletions]:
         """Prepare more guesses, and let the CRC find the last pieces if few bytes are left."""
         left = self._left(task)
-        results = []
-        if self._may_be_one(task):
+        results = self._nothing_more(task)
+        if not results and self._may_be_one(task):
             results = self._results(self._last_one(task, data, left))
         tasks = []
         if left <= TWO_PIECES and len(self.body) <= _SMALL:
@@ -309,11 +313,26 @@ class ManyPieces:
 
     def _results(self, found: Iterator[Deletions]) -> list[Deletions]:
         """The deletions that leave a picture. The CRC alone may be right by accident."""
-        return [
-            deletions
-            for deletions in dict.fromkeys(found)
-            if self._stream.copy().feed(remove(self.body, deletions))
-        ]
+        results = []
+        for deletions in dict.fromkeys(found):
+            stream = self._stream.copy()
+            if stream.feed(remove(self.body, deletions) + self.behind) and (
+                stream.finished or not self.final
+            ):
+                results.append(deletions)
+        return results
+
+    def _nothing_more(self, task: Task) -> list[Deletions]:
+        """The deletions of the task alone, if they make the CRC right.
+
+        It need not be proven by the data behind the chunk, because that can be damaged
+        in ways that its own checksums do not show.
+        """
+        if self._left(task) or not task.deletions:
+            return []
+        data = remove(self.body, task.deletions)
+        fits = zlib.crc32(data, zlib.crc32(self.name)) == self.crc
+        return [task.deletions] if fits and self._stream.copy().feed(data) else []
 
     def _last_one(self, task: Task, data: bytes, left: int) -> Iterator[Deletions]:
         """Finish with one more deletion, or none, whichever twins are right."""
@@ -350,6 +369,8 @@ class ManyPieces:
         others = task.deletions[:index] + task.deletions[index + 1 :]
         rest = Task(others, task.twins[:index] + task.twins[index + 1 :])
         data, left = remove(self.body, others), self._left(rest)
+        if left < 2:
+            return
         place = task.deletions[index][0] - sum(length for _, length in others[:index])
         low, high, beginnings = list(self._beginnings(rest, left, len(data)))[index]
         low, high = max(low, place - _REDO_BEFORE), min(high, place + _REDO_BEHIND)

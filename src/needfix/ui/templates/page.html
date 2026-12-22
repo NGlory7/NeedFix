@@ -9,6 +9,7 @@
 </head>
 <body data-no-key="{{ texts.no_key }}" data-lost="{{ texts.lost }}">
 <div class="note" id="note" role="alert" hidden></div>
+<p class="unseen" id="news" role="status"></p>
 <header class="top">
   <h1 class="file"><span id="name"></span> <small id="kind"></small></h1>
   <div class="left-over"><p id="left"></p><div class="gauge" aria-hidden="true"><i id="gauge"></i></div></div>
@@ -26,7 +27,7 @@
     </div>
     <p class="caption" id="caption" role="status"></p>
   </section>
-  <section class="ask-panel" id="panel" aria-live="polite"></section>
+  <section class="ask-panel" id="panel"></section>
 </main>
 <section class="bytes" aria-label="{{ texts.bytes }}">
   <header>
