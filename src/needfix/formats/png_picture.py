@@ -14,7 +14,7 @@ from PIL import Image, ImageChops
 
 from needfix.formats.png_stream import Header
 
-_SEGMENT = 48
+SEGMENT = 48
 """The picture is judged in pieces of this many bytes."""
 _MODES = {1: "L", 2: "LA", 3: "RGB", 4: "RGBA"}
 
@@ -43,7 +43,12 @@ class Layout:
     @property
     def segments(self) -> int:
         """Number of judged pieces in a row."""
-        return -(-(self.stride - 1) // _SEGMENT)
+        return -(-(self.stride - 1) // SEGMENT)
+
+    def judged(self, size: int) -> int:
+        """Number of complete pieces in the first `size` bytes of the unpacked rows."""
+        count, rest = divmod(size, self.stride)
+        return count * self.segments + max(0, rest - 1) // SEGMENT
 
 
 def unfilter(rows: bytes, previous: bytes, layout: Layout) -> Image.Image:
@@ -68,7 +73,16 @@ def roughness(matrix: Image.Image) -> bytes:
         return b""
     above = matrix.crop((0, 0, width, height - 1))
     difference = ImageChops.difference(matrix.crop((0, 1, width, height)), above)
-    return difference.reduce((min(_SEGMENT, width), 1)).tobytes()
+    return difference.reduce((min(SEGMENT, width), 1)).tobytes()
+
+
+def judge(rows: bytes | bytearray, previous: bytes, layout: Layout) -> bytes:
+    """The roughness of rows, of which the last one may be incomplete."""
+    count = layout.judged(len(rows))
+    if not count:
+        return b""
+    missing = -len(rows) % layout.stride
+    return roughness(unfilter(bytes(rows) + bytes(missing), previous, layout))[:count]
 
 
 def _distribution(values: bytes, mean: float) -> list[float]:
