@@ -174,24 +174,13 @@ Sonuç   : DOĞRULANDI, 12/12 parçanın CRC'si tutuyor
 
 `needfix ui` yerel bir sunucu başlatıp tarayıcıyı açar.
 
-```
-┌ bozuk · PNG ────────────────────────────────── 38 kesin · 3 belirsiz ┐
-│ 00000020  08 06 00 00 00 [EF BF BD] 1F F3 FF 61 │                    │
-│ 00000030  00 00 00 00 [C3 9D 5A 11 7E] 49 44 41 │     önizleme       │
-│ 00000040  54 78 9C EC BD 07 9C 24 57 75 EF ...  │     (görsel)       │
-├─────────────────────────────────────────────────┤                    │
-│ Belirsiz 1/3: 0x34, 5 bayt                      │  parçalar: 11/12 ✓ │
-│ [Sil] [Bırak] [Kısmen sil…] [Geri al]           │  [Kaydet]          │
-└──────────────────────────────────────────────────────────────────────┘
-```
+Görünüm, tıklanabilir bir maketle 2026-12-22'de onaylandı: [2026-12-22-needfix-ekran.html](../mockups/2026-12-22-needfix-ekran.html). Ortada resim durur. Araç takılınca **"Hangisi düzgün devam ediyor?"** diye sorar ve birkaç silmenin sonucunu yan yana küçük resimler olarak gösterir. Altta hex bulunur, kullanıcı baytları orada kendisi de seçebilir. Resmin solundaki işaretler silinen yerleri gösterir, tıklanınca o baytlar geri konabilir.
 
 - Uygulanan, belirsiz ve reddedilen yerler hem renk hem işaretle ayrılır.
 - Her kararda önizleme ve sonuç düzeyi güncellenir. Dosya yarım açılıyorsa açılan kısmı gösterilir.
 - Kullanıcı motorun işaretlemediği baytları da seçip silebilir.
 - Her adım geri alınabilir.
 - Kullanıcı kararından sonra motor kalan belirsizleri yeniden dener.
-
-Bu çizim davranışı anlatır. Görünüm, ekran fazının başında maket olarak kullanıcıya sunulacak.
 
 ## 9. Mimari
 
@@ -257,9 +246,9 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 3 | Düzenleme listesi, aday bulma, rapor, `scan` | v0.4.0 |
 | 4a | PNG'nin kesin onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
 | 4b | PNG'de resme bakarak çok sayıda çöpü ayıklama | v0.6.0 |
-| 5 | JPEG onarımı | v0.7.0 |
-| 6 | GIF ve BMP onarımı | v0.8.0 |
-| 7 | Ekran, `ui` | v0.9.0 |
+| 7 | Ekran, `ui` (kullanıcının kararıyla öne alındı) | v0.7.0 |
+| 5 | JPEG onarımı | v0.8.0 |
+| 6 | GIF ve BMP onarımı | v0.9.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler
