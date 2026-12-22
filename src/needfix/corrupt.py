@@ -10,7 +10,7 @@ from enum import StrEnum
 
 from needfix import messages
 from needfix.edits import Edit, EditKind, Evidence
-from needfix.files import NeedFixError
+from needfix.files import MAX_INPUT_BYTES, NeedFixError
 
 HEADER_BYTES = 10
 
@@ -83,6 +83,8 @@ def _validate(original: bytes, options: CorruptionOptions) -> None:
         raise NeedFixError(messages.NO_JUNK_STYLE)
     if options.insertions > len(original) + 1:
         raise NeedFixError(messages.TOO_MANY_INSERTIONS)
+    if options.insertions * options.max_length > MAX_INPUT_BYTES:
+        raise NeedFixError(messages.too_much_junk(MAX_INPUT_BYTES))
 
 
 def corrupt(original: bytes, options: CorruptionOptions) -> CorruptionResult:

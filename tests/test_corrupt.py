@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 from hypothesis import given
@@ -97,3 +98,37 @@ def test_command_writes_nothing_when_an_output_exists(tmp_path):
     assert truth.read_text() == "keep" and not (tmp_path / "a.corrupt").exists()
     assert main(["corrupt", str(source), "--seed", "3", "--force"]) == 0
     assert truth.read_text() != "keep"
+
+
+def test_insertions_point_at_the_junk():
+    source = png()
+    result = corrupt(source, CorruptionOptions(seed=5, insertions=30))
+    data = result.data
+    for junk in sorted(result.insertions, key=lambda i: i.offset, reverse=True):
+        data = data[: junk.offset] + data[junk.offset + junk.length :]
+    assert data == source
+
+
+def test_more_junk_than_a_file_may_hold_is_a_user_error():
+    with pytest.raises(NeedFixError):
+        corrupt(
+            b"data", CorruptionOptions(seed=1, insertions=1, min_length=10**11, max_length=10**11)
+        )
+
+
+@pytest.mark.parametrize("output", [".", "", "/"])
+def test_output_that_is_a_folder_is_a_user_error(tmp_path, monkeypatch, output):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.png").write_bytes(png())
+    assert main(["corrupt", "a.png", "--seed", "1", "-o", output]) == 2
+    assert main(["corrupt", ".", "--seed", "1"]) == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["a.png"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs a file system that allows the name")
+def test_file_name_that_is_not_valid_unicode(tmp_path):
+    source = tmp_path / "a\ud800.png"
+    source.write_bytes(png())
+    assert main(["corrupt", str(source), "--seed", "1"]) == 0
+    truth = json.loads((tmp_path / "a\ud800.corrupt.truth.json").read_text("utf-8"))
+    assert truth["source"] == "a\ud800.png"

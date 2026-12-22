@@ -1,8 +1,10 @@
 """Command line entry point."""
 
 import argparse
+import errno
 import io
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,6 +20,7 @@ EXIT_OK = 0
 EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
+EXIT_INTERRUPTED = 130
 
 
 def _identify(args: argparse.Namespace) -> int:
@@ -28,8 +31,14 @@ def _identify(args: argparse.Namespace) -> int:
 
 def _corrupt(args: argparse.Namespace) -> int:
     source: Path = args.file
-    output: Path = args.output or source.with_name(f"{source.stem}.corrupt")
+    original = read_input(source)
+    output: Path = (
+        source.with_name(f"{source.stem}.corrupt") if args.output is None else args.output
+    )
+    check_output(output, source=source, force=args.force)
     truth_path = output.with_name(f"{output.name}.truth.json")
+    # Check both outputs first, so that a refusal leaves nothing half done.
+    check_output(truth_path, source=source, force=args.force)
     options = CorruptionOptions(
         seed=args.seed,
         insertions=args.count,
@@ -37,13 +46,10 @@ def _corrupt(args: argparse.Namespace) -> int:
         max_length=args.max,
         damage_header=args.header,
     )
-    result = corrupt(read_input(source), options)
-    truth = {"seed": args.seed, "source": source.name, **result.truth()}
-    # Check both outputs first, so that a refusal leaves nothing half done.
-    for path in (output, truth_path):
-        check_output(path, source=source, force=args.force)
+    result = corrupt(original, options)
+    truth = _json_bytes({"seed": args.seed, "source": source.name, **result.truth()})
     write_output(output, result.data, source=source, force=args.force)
-    write_output(truth_path, _json_bytes(truth), source=source, force=args.force)
+    write_output(truth_path, truth, source=source, force=args.force)
     junk = sum(insertion.length for insertion in result.insertions)
     changed = len(result.undo) - len(result.insertions)
     print(messages.corrupted(output, truth_path, len(result.insertions), junk, changed))
@@ -71,7 +77,9 @@ def _scan(args: argparse.Namespace) -> int:
 
 
 def _json_bytes(value: object) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    # File names may hold characters UTF-8 cannot express; JSON can escape those.
+    return text.encode("utf-8", "backslashreplace")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -121,7 +129,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         exit_code: int = args.run(args)
+        sys.stdout.flush()
     except NeedFixError as error:
         print(messages.error(error), file=sys.stderr)
+        return EXIT_USER_ERROR
+    except KeyboardInterrupt:
+        print(messages.INTERRUPTED, file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except OSError as error:
+        # The program reading our output has stopped; Windows reports it as EINVAL.
+        if not isinstance(error, BrokenPipeError) and error.errno != errno.EINVAL:
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return EXIT_USER_ERROR
     return exit_code

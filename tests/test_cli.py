@@ -60,3 +60,36 @@ def test_console_that_cannot_print_turkish(tmp_path):
         env={**os.environ, "PYTHONIOENCODING": "ascii"},
     )
     assert run.returncode == 0 and b"PNG" in run.stdout and b"Traceback" not in run.stderr
+
+
+def test_interrupt_ends_without_traceback(tmp_path, monkeypatch, capsys):
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("needfix.cli.read_input", interrupt)
+    assert main(["identify", str(tmp_path)]) == 130
+    assert "İptal" in capsys.readouterr().err
+
+
+def test_reader_that_stops_early_causes_no_traceback(tmp_path):
+    path = tmp_path / "a"
+    path.write_bytes(png())
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        run = subprocess.run(
+            [sys.executable, "-m", "needfix", "scan", str(path)],
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+        )
+    finally:
+        os.close(write_end)
+    assert run.stderr == b""
+
+
+def test_container_is_named(tmp_path, capsys):
+    path = tmp_path / "a"
+    path.write_bytes(b"PK\x03\x04" + bytes(30) + png())
+    assert main(["identify", str(path)]) == 3
+    out = capsys.readouterr().out
+    assert "tanınmadı" in out and "ZIP" in out

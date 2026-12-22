@@ -52,6 +52,7 @@ def write_output(path: Path, data: bytes, *, source: Path, force: bool = False) 
             file.write(data)
         os.replace(temporary, path)
     except OSError as error:
+        raise NeedFixError(messages.cannot_write(path, error)) from error
+    finally:  # also when the user interrupts the program
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
-        raise NeedFixError(messages.cannot_write(path, error)) from error

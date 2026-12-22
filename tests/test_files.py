@@ -76,3 +76,15 @@ def test_output_that_is_a_folder_is_a_user_error_and_leaves_nothing(tmp_path):
     with pytest.raises(NeedFixError):
         write_output(out, b"new", source=source, force=True)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["in", "out"]
+
+
+def test_interrupted_write_leaves_nothing(tmp_path, monkeypatch):
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    source = tmp_path / "in"
+    source.write_bytes(b"s")
+    monkeypatch.setattr("needfix.files.os.replace", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        write_output(tmp_path / "out", b"new", source=source)
+    assert [p.name for p in tmp_path.iterdir()] == ["in"]
