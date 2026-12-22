@@ -11,9 +11,11 @@ from needfix import __version__, messages
 from needfix.bench import iter_cases, run_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.files import NeedFixError, check_output, read_input, write_output
-from needfix.identify import identify
+from needfix.identify import FileType, identify
+from needfix.report import render_text, scan, to_json
 
 EXIT_OK = 0
+EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 
@@ -57,6 +59,17 @@ def _bench(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _scan(args: argparse.Namespace) -> int:
+    report = scan(read_input(args.file), args.type)
+    if args.report:
+        content = _json_bytes(to_json(report))
+        write_output(args.report, content, source=args.file, force=args.force)
+    print(render_text(report))
+    if report.file_type is None:
+        return EXIT_UNRECOGNISED
+    return EXIT_OK if report.is_healthy else EXIT_DAMAGED
+
+
 def _json_bytes(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
@@ -69,6 +82,13 @@ def _build_parser() -> argparse.ArgumentParser:
     command = commands.add_parser("identify", help=messages.IDENTIFY_HELP)
     command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
     command.set_defaults(run=_identify)
+
+    command = commands.add_parser("scan", help=messages.SCAN_HELP)
+    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
+    command.add_argument("--type", type=FileType, choices=list(FileType), help=messages.TYPE_HELP)
+    command.add_argument("--report", type=Path, metavar="R.json", help=messages.REPORT_HELP)
+    command.add_argument("--force", action="store_true", help=messages.FORCE_HELP)
+    command.set_defaults(run=_scan)
 
     command = commands.add_parser("corrupt", help=messages.CORRUPT_HELP)
     command.add_argument("file", type=Path, metavar="DOSYA", help=messages.HEALTHY_FILE_HELP)

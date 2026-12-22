@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from needfix.candidates import RepeatHint
+from needfix.formats import Region
 from needfix.identify import FileType, Identification, SignatureMatch
 
 DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır ve hasarın yerini bulur."
@@ -21,6 +23,13 @@ FORCE_HELP = "var olan çıktı dosyasının üzerine yaz"
 BENCH_HELP = "klasördeki görselleri bozup başarıyı ölçer"
 BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişmez"
 BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: %(default)s)"
+SCAN_HELP = "hasarın dosyanın neresinde olduğunu gösterir, hiçbir şeyi değiştirmez"
+TYPE_HELP = "türü kendin belirt, tanıma sonucu dikkate alınmaz"
+REPORT_HELP = "sonucu JSON olarak da yaz"
+
+STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
+INCOMPLETE = "PNG'nin zorunlu parçalarından biri eksik."
+HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 
 NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
 BAD_LENGTH_RANGE = "Çöp uzunluğu en az 1 olmalı ve en az değeri en fazla değerini aşmamalı."
@@ -120,3 +129,28 @@ def bench(recognised: Mapping[tuple[str, str], tuple[int, int]]) -> str:
             shown = (f"{hits}/{total} (%{100 * hits / total:.1f})" for hits, total in cells)
             lines.append(f"{file_type.name:<6}" + "".join(f"{cell:>18}" for cell in shown))
     return "\n".join(lines)
+
+
+_LABELS = {"signature": "imza", "trailing": "dosya sonu"}
+
+
+def scan_type(file_type: FileType, match: SignatureMatch) -> str:
+    return f"Tür      : {file_type.name} (imza {signature(match)})"
+
+
+def scan_chunks(healthy: int, total: int) -> str:
+    return f"Parçalar : {healthy}/{total} sağlam"
+
+
+def scan_region(region: Region) -> str:
+    if region.surplus is None:
+        problem = "bozuk, fazlalık bilinmiyor"
+    elif region.surplus == 0:
+        problem = "bozuk, baytlar değişmiş"
+    else:
+        problem = f"bozuk, {region.surplus} fazla bayt"
+    return f"  0x{region.offset:08X}  {_LABELS.get(region.label, region.label):<10}  {problem}"
+
+
+def scan_hint(hint: RepeatHint) -> str:
+    return f"  0x{hint.offset:08X}  {hint.length} bayt, {hint.unit.hex(' ').upper()} tekrarı"
