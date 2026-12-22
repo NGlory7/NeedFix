@@ -1,7 +1,7 @@
 # NeedFix: Tasarım Belgesi
 
 - **Tarih:** 2026-12-22
-- **Durum:** Onay bekliyor
+- **Durum:** Onaylandı (2026-12-22)
 - **Kapsam:** v1.0
 
 ## 1. Amaç
@@ -237,7 +237,7 @@ Girdi güvenilmeyen dosyadır.
 | PNG, 10 dağınık ekleme, birebir geri gelme | ≥ %80 |
 | Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
 
-**Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür. Böylece sonuçlar tekrar üretilebilir ve sürümler arasında karşılaştırılabilir.
+**Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit; böylece sonuçlar tekrar üretilebilir. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür.
 
 İlk ikisi vazgeçilmezdir. Son ikisi tahmindir; ilk ölçümden sonra gerekçesiyle güncellenebilir.
 
@@ -272,7 +272,7 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 
 **Söylenip itiraz gelmeyenler:** Python, önce görseller (PNG, JPEG, GIF, BMP), noreply e-posta, bu klasörde çalışmak.
 
-**Bizim önerimiz, onayla kesinleşir:**
+**Bizim önerimiz, tasarımla birlikte onaylandı:**
 
 - Kullanıcıya görünen metinler Türkçe ve tek yerde toplanır, İngilizce sonradan eklenebilir.
 - Kod ve commit mesajları İngilizce (`feat:`, `fix:`, `test:`), README iki dilde.
