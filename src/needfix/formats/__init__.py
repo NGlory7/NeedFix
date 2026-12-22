@@ -4,7 +4,10 @@ from needfix.formats import png, png_repair
 from needfix.formats.base import Outcome, Region, RepairResult, Structure
 from needfix.identify import FileType
 
-__all__ = ["Outcome", "Region", "RepairResult", "Structure", "analyze", "repair"]
+REPAIRABLE = frozenset({FileType.PNG})
+"""The types that `repair` supports."""
+
+__all__ = ["REPAIRABLE", "Outcome", "Region", "RepairResult", "Structure", "analyze", "repair"]
 
 
 def analyze(file_type: FileType, data: bytes) -> Structure | None:

@@ -1,7 +1,8 @@
 """Every text shown to the user, in Turkish."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from statistics import median
 
 from needfix.candidates import RepeatHint
 from needfix.formats.base import Outcome, Region
@@ -23,6 +24,9 @@ FORCE_HELP = "var olan çıktı dosyasının üzerine yaz"
 BENCH_HELP = "klasördeki görselleri bozup başarıyı ölçer"
 BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişmez"
 BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: %(default)s)"
+BENCH_REPAIR_HELP = "türü tanımayı değil, onarımı ölç"
+LIMIT_HELP = "en fazla bu kadar dosya seç (varsayılan: hepsi)"
+JOBS_HELP = "aynı anda çalışan işlem sayısı (varsayılan: %(default)s)"
 SCAN_HELP = "hasarın dosyanın neresinde olduğunu gösterir, hiçbir şeyi değiştirmez"
 TYPE_HELP = "türü kendin belirt, tanıma sonucu dikkate alınmaz"
 REPORT_HELP = "sonucu JSON olarak da yaz"
@@ -38,6 +42,7 @@ NEGATIVE_COUNT = "Çöp sayısı negatif olamaz."
 BAD_LENGTH_RANGE = "Çöp uzunluğu en az 1 olmalı ve en az değeri en fazla değerini aşmamalı."
 NO_JUNK_STYLE = "En az bir çöp türü seçilmeli."
 BAD_BUDGET = "Süre sıfırdan büyük bir sayı olmalı."
+NOT_POSITIVE = "Dosya ve işlem sayısı en az 1 olmalı."
 SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
@@ -142,18 +147,40 @@ def corrupted(output: Path, truth: Path, insertions: int, junk: int, changed: in
 _JUNK_STYLES = {"random": "rastgele", "repeated-byte": "tek bayt", "pattern": "desen"}
 
 
-def bench(recognised: Mapping[tuple[str, str], tuple[int, int]]) -> str:
+def _table(title: str, results: Mapping[tuple[str, str], tuple[int, int]]) -> list[str]:
     lines = [
-        "Tür tanıma başarısı (10 çöp ve bozuk başlık)",
+        title,
         "",
         "Tür   " + "".join(f"{label:>18}" for label in _JUNK_STYLES.values()),
     ]
     for file_type in FileType:
-        cells = [recognised.get((file_type, style), (0, 0)) for style in _JUNK_STYLES]
+        cells = [results.get((file_type, style), (0, 0)) for style in _JUNK_STYLES]
         if any(total for _, total in cells):
             shown = (f"{hits}/{total} (%{100 * hits / total:.1f})" for hits, total in cells)
             lines.append(f"{file_type.name:<6}" + "".join(f"{cell:>18}" for cell in shown))
-    return "\n".join(lines)
+    return lines
+
+
+def bench(recognised: Mapping[tuple[str, str], tuple[int, int]], insertions: int) -> str:
+    title = f"Tür tanıma başarısı ({insertions} çöp ve bozuk başlık)"
+    return "\n".join(_table(title, recognised))
+
+
+def repair_bench(
+    exact: Mapping[tuple[str, str], tuple[int, int]],
+    insertions: int,
+    falsely_verified: int,
+    seconds: Sequence[float],
+) -> str:
+    title = f"Birebir geri gelen dosyalar ({insertions} çöp ve bozuk başlık)"
+    return "\n".join(
+        [
+            *_table(title, exact),
+            "",
+            f"Yanlış doğrulanan : {falsely_verified}",
+            f"Süre              : ortanca {median(seconds):.1f} sn, en uzun {max(seconds):.1f} sn",
+        ]
+    )
 
 
 _LABELS = {"signature": "imza", "trailing": "dosya sonu", "unknown": "tanınmayan"}

@@ -1,10 +1,11 @@
 import pytest
 from images import SAMPLES, png
 
-from needfix.bench import iter_cases, run_bench
+from needfix.bench import iter_cases, run_bench, run_repair_bench
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, JunkStyle, corrupt
 from needfix.edits import apply_edits
+from needfix.formats import Outcome, RepairResult
 from needfix.identify import FileType, identify
 
 
@@ -61,3 +62,74 @@ def test_command_prints_a_row_per_type(tmp_path, capsys):
 def test_folder_without_images_is_a_user_error(tmp_path):
     assert main(["bench", str(tmp_path)]) == 2
     assert main(["bench", str(tmp_path / "yok")]) == 2
+
+
+def png_folder(folder, count=3):
+    for number in range(count):
+        (folder / f"{number}.png").write_bytes(png(seed=number))
+    return folder
+
+
+def test_exact_repairs_are_counted(tmp_path):
+    cases = iter_cases(png_folder(tmp_path), seed=1, insertions=1)
+    summary = run_repair_bench(cases, budget=20, jobs=1)
+    assert set(summary.counts) == {(FileType.PNG, style) for style in JunkStyle}
+    for counts in summary.counts.values():
+        assert (counts.exact, counts.verified, counts.falsely_verified, counts.total) == (
+            3,
+            3,
+            0,
+            3,
+        )
+    assert len(summary.seconds) == 9
+
+
+def test_wrong_but_verified_is_counted_separately(tmp_path, monkeypatch):
+    def wrong(file_type, data, deadline):
+        return RepairResult(Outcome.VERIFIED, b"wrong", (), (), 4, 4)
+
+    monkeypatch.setattr("needfix.bench.repair", wrong)
+    summary = run_repair_bench(iter_cases(png_folder(tmp_path, 1), seed=1), budget=1, jobs=1)
+    for counts in summary.counts.values():
+        assert (counts.exact, counts.verified, counts.falsely_verified, counts.total) == (
+            0,
+            1,
+            1,
+            1,
+        )
+
+
+def test_files_that_cannot_be_proven_are_not_measured(tmp_path):
+    (tmp_path / "a.png").write_bytes(png() + b"more")
+    (tmp_path / "b.jpg").write_bytes(SAMPLES[FileType.JPEG](320, 240))
+    assert run_repair_bench(iter_cases(tmp_path, seed=1), budget=5, jobs=1).counts == {}
+
+
+def test_limit_is_reproducible(tmp_path):
+    folder = png_folder(tmp_path, 8)
+    first, second = ([c.name for c in iter_cases(folder, seed=5, limit=3)] for _ in range(2))
+    assert first == second and len(set(first)) == 3
+    assert set(first) != {c.name for c in iter_cases(folder, seed=6, limit=3)}
+
+
+def test_result_does_not_depend_on_jobs(tmp_path):
+    folder = png_folder(tmp_path, 2)
+    one, two = (
+        run_repair_bench(iter_cases(folder, seed=1, insertions=2), budget=20, jobs=jobs).counts
+        for jobs in (1, 2)
+    )
+    assert one == two
+
+
+def test_repair_bench_command(tmp_path, capsys):
+    folder = png_folder(tmp_path, 2)
+    arguments = ["--repair", "--count", "1", "--limit", "1", "--jobs", "1"]
+    assert main(["bench", str(folder), *arguments]) == 0
+    out = capsys.readouterr().out
+    assert "1 çöp" in out and "1/1" in out and "Yanlış doğrulanan : 0" in out
+
+
+@pytest.mark.parametrize("option", ["--jobs=0", "--limit=0", "--budget=0", "--count=-1"])
+def test_bad_numbers_are_user_errors(tmp_path, option, capsys):
+    assert main(["bench", str(png_folder(tmp_path, 1)), "--repair", option]) == 2
+    assert capsys.readouterr().err

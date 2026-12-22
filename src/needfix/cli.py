@@ -12,12 +12,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from needfix import __version__, messages
-from needfix.bench import iter_cases, run_bench
+from needfix.bench import iter_cases, run_bench, run_repair_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.files import NeedFixError, check_output, read_input, write_output
-from needfix.formats import Outcome, repair
+from needfix.formats import REPAIRABLE, Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
+from needfix.workers import DEFAULT_JOBS
 
 EXIT_OK = 0
 EXIT_DAMAGED = 1
@@ -66,11 +67,24 @@ def _corrupt(args: argparse.Namespace) -> int:
 
 
 def _bench(args: argparse.Namespace) -> int:
-    summary = run_bench(iter_cases(args.folder, args.seed))
+    if args.jobs < 1 or (args.limit is not None and args.limit < 1):
+        raise NeedFixError(messages.NOT_POSITIVE)
+    _check_budget(args.budget)
+    types = REPAIRABLE if args.repair else frozenset(FileType)
+    cases = iter_cases(args.folder, args.seed, insertions=args.count, limit=args.limit, types=types)
+    if args.repair:
+        repaired = run_repair_bench(cases, args.budget, args.jobs)
+        if not repaired.counts:
+            raise NeedFixError(messages.no_images(args.folder))
+        exact = {(str(k), str(s)): (c.exact, c.total) for (k, s), c in repaired.counts.items()}
+        wrong = sum(counts.falsely_verified for counts in repaired.counts.values())
+        print(messages.repair_bench(exact, args.count, wrong, repaired.seconds))
+        return EXIT_OK
+    summary = run_bench(cases)
     if not summary.recognised:
         raise NeedFixError(messages.no_images(args.folder))
     counts = {(str(kind), str(style)): c for (kind, style), c in summary.recognised.items()}
-    print(messages.bench(counts))
+    print(messages.bench(counts, args.count))
     return EXIT_OK
 
 
@@ -85,10 +99,14 @@ def _scan(args: argparse.Namespace) -> int:
     return EXIT_OK if report.is_healthy else EXIT_DAMAGED
 
 
+def _check_budget(seconds: float) -> None:
+    if not 0 < seconds < math.inf:
+        raise NeedFixError(messages.BAD_BUDGET)
+
+
 def _repair(args: argparse.Namespace) -> int:
     source: Path = args.file
-    if not 0 < args.budget < math.inf:
-        raise NeedFixError(messages.BAD_BUDGET)
+    _check_budget(args.budget)
     data = read_input(source)
     output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
     # Check the outputs first, so that nobody waits a minute for a refusal.
@@ -167,6 +185,15 @@ def _build_parser() -> argparse.ArgumentParser:
     command = commands.add_parser("bench", help=messages.BENCH_HELP)
     command.add_argument("folder", type=Path, metavar="KLASÖR", help=messages.BENCH_FOLDER_HELP)
     command.add_argument("--seed", type=int, default=1, metavar="N", help=messages.BENCH_SEED_HELP)
+    command.add_argument("--count", type=int, default=10, metavar="N", help=messages.COUNT_HELP)
+    command.add_argument("--limit", type=int, metavar="N", help=messages.LIMIT_HELP)
+    command.add_argument("--repair", action="store_true", help=messages.BENCH_REPAIR_HELP)
+    command.add_argument(
+        "--budget", type=float, default=60, metavar="SANİYE", help=messages.BUDGET_HELP
+    )
+    command.add_argument(
+        "--jobs", type=int, default=DEFAULT_JOBS, metavar="N", help=messages.JOBS_HELP
+    )
     command.set_defaults(run=_bench)
     return parser
 
