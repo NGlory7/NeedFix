@@ -7,7 +7,7 @@ from PIL import Image, ImageChops
 from test_jpeg_scan import opened
 
 from needfix.formats.jpeg_scan import overview
-from needfix.formats.jpeg_search import stretch
+from needfix.formats.jpeg_search import stretches
 from needfix.formats.jpeg_strips import Stretch, Strips, bits
 
 
@@ -47,7 +47,9 @@ def test_strips_equal_the_original_rows(subsampling, mode):
         for _ in range(60)
     ]
     rows = [row for row in rows if row + 12 < layout.units]
-    picture = Strips(layout).decode([stretch(view, row, 11) for row in rows], 11)[0]
+    picture = Strips(layout).decode(
+        [part for row in rows for part in stretches(view, row, 11)], 11
+    )[0]
     assert_same(data, layout, picture, rows, 11)
 
 
@@ -59,7 +61,9 @@ def test_narrow_tables_reach_every_colour(quality):
     view = overview(layout, scan)
     rows = [5, layout.units // 2, 0, layout.units - 20]
     rows = [min(row, row // layout.across * layout.across + layout.across - 8) for row in rows]
-    picture = Strips(layout).decode([stretch(view, row, 7) for row in rows], 7)[0]
+    picture = Strips(layout).decode([part for row in rows for part in stretches(view, row, 7)], 7)[
+        0
+    ]
     assert_same(data, layout, picture, rows, 7)
 
 
@@ -67,7 +71,7 @@ def test_short_rows_are_filled_up():
     data = jpeg_photo()
     layout, scan = opened(data)
     view = overview(layout, scan)
-    picture = Strips(layout).decode([stretch(view, 45, 3), stretch(view, 90, 7)], 7)[0]
+    picture = Strips(layout).decode([*stretches(view, 45, 3), *stretches(view, 90, 7)], 7)[0]
     assert_same(data, layout, picture.crop((0, 0, 24, 8)), [45], 3)
     assert_same(data, layout, picture.crop((0, 8, 56, 16)), [90], 7)
 
@@ -75,6 +79,6 @@ def test_short_rows_are_filled_up():
 def test_impossible_colour_is_told():
     layout, scan = opened(jpeg_photo(optimize=True))
     view = overview(layout, scan)
-    good = stretch(view, 3, 5)
+    good = stretches(view, 3, 5)[0]
     far = Stretch(5, (10**6, 0, 0), good.bits, good.count, good.after)
     assert Strips(layout).decode([good, far], 5) is None

@@ -5,8 +5,10 @@ no length, so this is the only way to find the next one. Behind junk the blocks 
 step again on their own, but then they stand a few places too far on.
 """
 
+import re
 from array import array
 from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from math import log2
@@ -27,6 +29,8 @@ from needfix.identify import FileType
 
 _LONGEST = 16  # bits of a code
 _BLOCK = 64
+_RESTART = re.compile(rb"\xff[\xd0-\xd7]")
+_MOST_LOST = 3  # restart markers in a row
 _LAST = 100
 """Added to the number of values when a code says that the rest of the block is empty."""
 _INVALID = 1000
@@ -39,9 +43,13 @@ SKIP = 9
 
 @dataclass(frozen=True, slots=True)
 class Unstuffed:
-    """A scan without the 00 that follows every FF."""
+    """A scan without the 00 that follows every FF, and without its restart markers."""
 
     data: bytes
+    starts: tuple[int, ...]
+    """Where the parts between the restart markers begin."""
+    markers: frozenset[int]
+    """The places of the restart markers in the original scan."""
     _dropped: array[int]
 
     def place(self, index: int) -> int:
@@ -49,13 +57,45 @@ class Unstuffed:
         return index + bisect_right(self._dropped, index - 1)
 
 
-def unstuffed(raw: bytes) -> Unstuffed:
+def unstuffed(raw: bytes, interval: int = 0, units: int = 0) -> Unstuffed:
+    """Remove the stuffing. With restart markers, tell after how many units there is one."""
+    places = _restarts(raw, -(-units // interval) - 1) if interval else []
     dropped = array("q")
-    place = raw.find(b"\xff\x00")
-    while place >= 0:
-        dropped.append(place - len(dropped))
-        place = raw.find(b"\xff\x00", place + 2)
-    return Unstuffed(raw.replace(b"\xff\x00", b"\xff"), dropped)
+    parts, starts, size, begin = [], [0], 0, 0
+    for marker in [*places, len(raw)]:
+        place = raw.find(b"\xff\x00", begin, marker)
+        while place >= 0:
+            dropped.append(place - len(dropped))
+            place = raw.find(b"\xff\x00", place + 2, marker)
+        parts.append(raw[begin:marker].replace(b"\xff\x00", b"\xff"))
+        size += len(parts[-1])
+        if len(starts) <= len(places):
+            starts.append(size)
+            if begin <= marker < len(raw):  # otherwise this marker is lost
+                dropped.extend((size - 1, size - 1))
+            begin = max(begin, marker + 2)
+    return Unstuffed(b"".join(parts), tuple(starts), frozenset(places) - {len(raw)}, dropped)
+
+
+def _restarts(raw: bytes, count: int) -> list[int]:
+    """The places of so many restart markers, which are numbered from 0 to 7 again and again.
+
+    If a marker is lost, its place is that of the next one. Junk may look like a marker, but
+    seldom like the right one.
+    """
+    seen = [(match.start(), raw[match.start() + 1] & 7) for match in _RESTART.finditer(raw)]
+    places: list[int] = []
+    for number, (place, name) in enumerate(seen):
+        if len(places) >= count:
+            break
+        lost = (name - len(places)) % 8
+        if lost:
+            following = seen[number + 1][1] if number + 1 < len(seen) else None
+            if lost > _MOST_LOST or following == len(places) % 8:
+                continue
+            places += [place] * lost
+        places.append(place)
+    return (places + [len(raw)] * (count - len(places)))[:count]
 
 
 @lru_cache(maxsize=32)
@@ -127,6 +167,8 @@ class Layout:
     def __init__(self, frame: Frame) -> None:
         self.frame = frame
         self.across, self.units = frame.across, frame.across * frame.down
+        self.part = frame.interval or self.units
+        """Units between two restart markers."""
         self._places: list[tuple[int, int, int]] = []
         self._steps, self._details = [], []
         parts = frame.components
@@ -204,9 +246,12 @@ class Layout:
             values = total
 
 
-def _windows(data: bytes, begin: int, end: int) -> list[int]:
-    """For every byte from `begin` on, the number that it forms with the next two."""
-    part = data[begin : end + 2]
+def _windows(data: bytes, begin: int, end: int, stop: int) -> list[int]:
+    """For every byte from `begin` on, the number that it forms with the next two.
+
+    Whatever is behind `stop` does not belong to it.
+    """
+    part = data[begin : min(end + 2, stop)]
     part += b"\xff" * (end + 2 - begin - len(part))
     return [a << 16 | b << 8 | c for a, b, c in zip(part, part[1:], part[2:], strict=False)]
 
@@ -217,7 +262,7 @@ class Blocks:
     def __init__(self, layout: Layout, data: bytes) -> None:
         self._layout = layout
         self._bits = 8 * len(data)
-        self.windows = _windows(data, 0, len(data) + LONGEST_BLOCK)
+        self.windows = _windows(data, 0, len(data) + LONGEST_BLOCK, len(data))
         """For every byte the number that it forms with the next two, as `Layout.read` needs it."""
         self._seen: dict[int, tuple[int, int] | None] = {}
 
@@ -248,68 +293,154 @@ class Overview:
     sizes: array[float]
     """The logarithm of the length of every block."""
     impossible: list[int]
-    """The blocks that cannot be read; they are left out."""
+    """The blocks that cannot be read or are missing; they are left out."""
     bits_left: int
+    starts: tuple[int, ...]
+    """Where the parts of the scan begin in `data`. Without restart markers it has only one."""
+    surpluses: tuple[float, ...]
+    """How many units more than it should have each part has."""
 
     def step(self, index: int) -> int:
         """The difference between a block and the last one of the same component."""
         index %= len(self.values)
         back = self.layout.previous[index % self.layout.kinds]
-        return self.values[index] - (self.values[index - back] if index >= back else 0)
+        first = self._first_of_part(index)
+        return self.values[index] - (self.values[index - back] if index - back >= first else 0)
+
+    def _first_of_part(self, index: int) -> int:
+        size = self.layout.part * self.layout.kinds
+        return index - index % size if len(self.starts) > 1 else 0
 
     def colours(self, index: int) -> tuple[int, ...]:
         """The colour of every component in front of a block."""
+        return self._last_colours(self._first_of_part(index), index)
+
+    def colours_behind(self, index: int) -> tuple[int, ...]:
+        """The colour of every component behind a block."""
+        return self._last_colours(self._first_of_part(index), index + 1)
+
+    def _last_colours(self, first: int, end: int) -> tuple[int, ...]:
         found: dict[int, int] = {}
         component, kinds = self.layout.component, self.layout.kinds
-        for i in range(max(0, index - 2 * kinds), index):
+        for i in range(max(first, end - 2 * kinds), end):
             found[component[i % kinds]] = self.values[i]
         return tuple(found.get(number, 0) for number in range(max(component) + 1))
+
+    def end_of(self, index: int) -> int:
+        """The bit behind a block."""
+        size: float = 2.0 ** self.sizes[index]
+        return self.positions[index] + round(size)
+
+    def part_of(self, unit: int) -> tuple[int, int, int, int]:
+        """The number of the part a unit is in, its first and last unit and where it ends."""
+        if len(self.starts) == 1:
+            return 0, 0, self.layout.units, len(self.data)
+        size = self.layout.part
+        number = min(unit // size, len(self.starts) - 1)
+        ends = (*self.starts[1:], len(self.data))
+        last = min(self.layout.units, (number + 1) * size)
+        return number, number * size, last, ends[number]
 
     @property
     def surplus(self) -> float:
         """How many units more there are than the picture has."""
-        return len(self.values) / self.layout.kinds - self.layout.units
+        return sum(self.surpluses)
 
     @property
     def healthy(self) -> bool:
-        return not self.impossible and not self.surplus and 0 <= self.bits_left < 8
+        return not self.impossible and not any(self.surpluses) and 0 <= self.bits_left < 8
 
 
-def overview(layout: Layout, data: bytes) -> Overview:
-    """Read all blocks. Data that goes on far too long is cut off."""
-    positions, values, sizes = array("q"), array("i"), array("f")
-    impossible = []
-    colours = [0] * (max(layout.component) + 1)
-    position = kind = begin = 0
-    end = -1
-    bits = 8 * len(data)
-    expected = layout.units * layout.kinds
-    most = expected + expected // 2 + 1000 * layout.kinds
-    windows: list[int] = []
-    for index in range(most):
-        # Up to seven bits fill the last byte. The last blocks may be as short as that, too.
-        if position >= (bits if index < expected else bits - 7):
-            break
-        if position - 8 * begin >= end:
-            begin = position >> 3
-            windows = _windows(data, begin, begin + _PART + LONGEST_BLOCK)
-            end = 8 * _PART
-        found = layout.read(windows, position - 8 * begin, kind)
-        if found is None:
-            if position >= bits - 7:
+def overview(layout: Layout, data: bytes, starts: Sequence[int] = (0,)) -> Overview:
+    """Read all blocks. Data that goes on far too long is cut off.
+
+    With restart markers, `starts` are the places where the parts between them begin.
+    """
+    if len(starts) == 1:
+        blocks = _Reader(layout, data, 0, len(data), layout.units)
+        surplus = len(blocks.values) / layout.kinds - layout.units
+        return blocks.overview(data, (0,), (surplus,))
+    whole = _Reader(layout, data, 0, 0, 0)
+    surpluses = []
+    for number, (begin, end) in enumerate(zip(starts, (*starts[1:], len(data)), strict=True)):
+        units = min(layout.part, layout.units - number * layout.part)
+        part = _Reader(layout, data, begin, end, units)
+        surplus = len(part.values) / layout.kinds - units
+        if not surplus and not 0 <= part.bits_left < 8:
+            surplus = 1 / layout.kinds  # something is left, although it cannot be read
+        surpluses.append(surplus)
+        whole.add(part, units * layout.kinds)
+    return whole.overview(data, tuple(starts), tuple(surpluses))
+
+
+class _Reader:
+    """Reads one block after the other, from one byte to another."""
+
+    def __init__(self, layout: Layout, data: bytes, start: int, stop: int, units: int) -> None:
+        self._layout = layout
+        self.positions, self.values, self.sizes = array("q"), array("i"), array("f")
+        self.impossible: list[int] = []
+        colours = [0] * (max(layout.component) + 1)
+        position, bits = 8 * start, 8 * stop
+        kind = begin = 0
+        end = -1
+        expected = units * layout.kinds
+        most = expected + expected // 2 + 1000 * layout.kinds if units else 0
+        windows: list[int] = []
+        for index in range(most):
+            # Up to seven bits fill the last byte. The last blocks may be as short as that.
+            if position >= (bits if index < expected else bits - 7):
                 break
-            impossible.append(index)
-            following, step = position + SKIP, 0
-        else:
-            following, step = found[0] + 8 * begin, found[1]
-        component = layout.component[kind]
-        colours[component] += step
-        positions.append(position)
-        values.append(colours[component])
-        sizes.append(log2(following - position))
-        position = following
-        kind = kind + 1 if kind + 1 < layout.kinds else 0
-    return Overview(layout, data, positions, values, sizes, impossible, bits - position)
+            if position - 8 * begin >= end:
+                begin = position >> 3
+                part = min(_PART, stop - begin)
+                windows = _windows(data, begin, begin + part + LONGEST_BLOCK, stop)
+                end = 8 * part
+            found = layout.read(windows, position - 8 * begin, kind)
+            if found is None:
+                if position >= bits - 7:
+                    break
+                self.impossible.append(index)
+                following, step = position + SKIP, 0
+            else:
+                following, step = found[0] + 8 * begin, found[1]
+            component = layout.component[kind]
+            colours[component] += step
+            self.positions.append(position)
+            self.values.append(colours[component])
+            self.sizes.append(log2(following - position))
+            position = following
+            kind = kind + 1 if kind + 1 < layout.kinds else 0
+        self._colours = colours
+        self.bits_left = bits - position
+
+    def add(self, other: "_Reader", count: int) -> None:
+        """Go on with so many blocks of another part. If there are fewer, some are missing."""
+        first, there = len(self.values), min(count, len(other.values))
+        self.positions += other.positions[:there]
+        self.values += other.values[:there]
+        self.sizes += other.sizes[:there]
+        self.impossible += [first + index for index in other.impossible if index < there]
+        for index in range(there, count):
+            self.impossible.append(first + index)
+            self.positions.append(max(other.positions[-1:] or self.positions[-1:] or [0]))
+            self.values.append(other._colours[self._layout.component[index % self._layout.kinds]])
+            self.sizes.append(0.0)
+
+    def overview(
+        self, data: bytes, starts: tuple[int, ...], surpluses: tuple[float, ...]
+    ) -> Overview:
+        return Overview(
+            self._layout,
+            data,
+            self.positions,
+            self.values,
+            self.sizes,
+            self.impossible,
+            self.bits_left if len(starts) == 1 else 0,
+            starts,
+            surpluses,
+        )
 
 
 def _signature_region(data: bytes, length: int) -> Region:
@@ -329,11 +460,13 @@ def analyze(data: bytes) -> Structure:
     has_end = end - start >= len(END) and data.endswith(END, start, end)
     scan_end = end - len(END) if has_end else end
     frame = read_frame(found)
-    checked = frame is None or (frame.readable and not frame.interval and not frame.too_large)
+    checked = frame is None or (frame.readable and not frame.too_large)
     if scan_end > start:
         healthy = frame is not None
         if frame and checked:
-            healthy = overview(Layout(frame), unstuffed(data[start:scan_end]).data).healthy
+            layout = Layout(frame)
+            scan = unstuffed(data[start:scan_end], frame.interval, layout.units)
+            healthy = overview(layout, scan.data, scan.starts).healthy
         regions.append(Region("scan", start, scan_end - start, healthy, 0 if healthy else None))
     if has_end:
         regions.append(Region("EOI", scan_end, len(END), True, 0))

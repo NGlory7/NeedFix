@@ -307,11 +307,19 @@ class _HeaderRepair:
         frame = read_frame(segments(b"".join(way.data for way in chosen))[0])
         if frame is None or frame.too_large:
             return 10 * _UNREADABLE
-        if not frame.readable or frame.interval:
+        if not frame.readable:
             return _UNREADABLE if not frame.progressive else 0.0
         start = chosen[-1].end
-        raw = unstuffed(self._data[start : start + _LARGE_SAMPLE]).data
+
         layout = Layout(frame)
+        sample = self._data[start : start + _LARGE_SAMPLE]
+        if frame.interval:
+            # One part is enough to see whether the tables are right.
+            clean = unstuffed(sample, frame.interval, layout.units)
+            starts = [place for place in clean.starts if place < len(clean.data)]
+            view = overview(layout, clean.data, starts)
+            return 100.0 * sum(block < layout.kinds * layout.part for block in view.impossible)
+        raw = unstuffed(sample).data
         rating = 100.0 * len(overview(layout, raw[:_SAMPLE]).impossible)
         if rating < _WRONG:
             view = overview(layout, raw)

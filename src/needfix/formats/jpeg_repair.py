@@ -99,7 +99,7 @@ class _ScanSearch:
         jobs: int,
         check: Callable[[], None],
     ) -> None:
-        self._original = view.data
+        self._original, self._starts = view.data, view.starts
         self._view = view
         self._suspicious = suspicious or not view.healthy
         self._looked_healthy = not self._suspicious
@@ -120,8 +120,7 @@ class _ScanSearch:
                 in_time = False
         if self._looked_healthy and not self._view.healthy:
             # Whatever seemed to be wrong was not. A healthy picture must not be harmed.
-            view = overview(self._view.layout, self._original)
-            return ScanRepair((), view, in_time, ())
+            return ScanRepair((), self._without(()), in_time, ())
         return ScanRepair(self._deletions, self._view, in_time, self._doubts)
 
     def _round(self, team: _Looking) -> bool:
@@ -154,19 +153,22 @@ class _ScanSearch:
             return True
         if self._revise(team):
             return True
+        # If only one piece is left, it is known how many units it has added. The same holds
+        # for every part between two restart markers.
+        single = len(self._view.starts) == 1
         surplus = self._view.surplus
-        if not surplus:
-            return False
-        # If only one piece is left, it is known how many units it has added.
-        if surplus == int(surplus):
+        if single and surplus and surplus == int(surplus):
             places = [*spots(self._view, int(surplus)), *places]
-        last = self._findings(team, [_Task(spot, shift=surplus) for spot in places])
+        known = [_Task(spot, shift=spot.surplus) for spot in places if spot.surplus]
         good = [
-            f
-            for f in last
-            if f and f.before - f.after >= _ANY_GAIN and f.after <= _ANY_SHARE * f.before
+            finding
+            for finding in self._findings(team, known)
+            if finding
+            and finding.before - finding.after >= _ANY_GAIN
+            and finding.after <= _ANY_SHARE * finding.before
         ]
-        return self._delete(sorted(good, key=_worst_first)[-1:], sure=True)
+        good.sort(key=_worst_first)
+        return self._delete(good[-1:] if single else good, sure=True)
 
     def _revise(self, team: _Looking) -> bool:
         """Put every piece back and look again, now that the junk around it is gone."""
@@ -183,13 +185,21 @@ class _ScanSearch:
         self._deletions = rest
         return self._delete([finding], sure=True)
 
+    def _without(self, deletions: Deletions) -> Overview:
+        """The scan without some bytes."""
+        starts = [
+            start - sum(length for offset, length in deletions if offset < start)
+            for start in self._starts
+        ]
+        return overview(self._view.layout, remove(self._original, deletions), starts)
+
     def _put_back(self) -> list[tuple[Spot, tuple[int, int], Deletions]]:
         """For every deletion the spot without it, its place there, and all other ones."""
         found = []
         for number, (offset, length) in enumerate(self._deletions):
             rest = self._deletions[:number] + self._deletions[number + 1 :]
             place = offset - sum(size for start, size in rest if start < offset)
-            spot = spot_at(overview(self._view.layout, remove(self._original, rest)), place)
+            spot = spot_at(self._without(rest), place)
             if spot:
                 found.append((spot, (place - spot.offset, length), rest))
         return found
@@ -207,7 +217,7 @@ class _ScanSearch:
             end = with_removed(finding.offset + finding.length - 1, rest) + 1
             others = tuple(piece for piece in self._deletions if piece[0] != old)
             deletions = joined(others, start, end - start)
-            view = overview(self._view.layout, remove(self._original, deletions))
+            view = self._without(deletions)
             if len(others) < len(self._deletions) and view.surplus == self._view.surplus:
                 self._deletions, self._view = deletions, view
 
@@ -248,7 +258,7 @@ class _ScanSearch:
             end = with_removed(finding.offset + finding.length - 1, before) + 1
             self._deletions = joined(self._deletions, start, end - start)
         self._suspicious = True
-        self._view = overview(view.layout, remove(self._original, self._deletions))
+        self._view = self._without(self._deletions)
         return True
 
 
@@ -270,10 +280,9 @@ def _key(task: _Task) -> object:
         spot.units,
         spot.visible - spot.first,
         spot.lead,
-        spot.above
-        and (
-            spot.above.bits,
-            tuple(a - b for a, b in zip(spot.above.before, spot.colours, strict=True)),
+        tuple(
+            (part.bits, *(a - b for a, b in zip(part.before, spot.colours, strict=True)))
+            for part in spot.above
         ),
     )
 
@@ -302,7 +311,12 @@ class _Scan:
 
     @property
     def clean(self) -> bool:
-        return self.frame.readable and not self.frame.interval
+        return self.frame.readable
+
+    def read(self, data: bytes) -> tuple[Unstuffed, Overview]:
+        layout = Layout(self.frame)
+        clean = unstuffed(data[self.start : self.end], self.frame.interval, layout.units)
+        return clean, overview(layout, clean.data, clean.starts)
 
 
 def _scan_at(data: bytes, frame: Frame, start: int) -> _Scan:
@@ -334,10 +348,8 @@ def rate(data: bytes) -> Outcome:
     scan = _scan_of(data)
     if scan is None or scan.frame.too_large or not _opens(data):
         return Outcome.FAILED
-    if scan.clean:
-        raw = unstuffed(data[scan.start : scan.end])
-        if not overview(Layout(scan.frame), raw.data).healthy:
-            return Outcome.PARTIAL
+    if scan.clean and not scan.read(data)[1].healthy:
+        return Outcome.PARTIAL
     return Outcome.OPENS if scan.has_end and scan.end + len(END) == len(data) else Outcome.PARTIAL
 
 
@@ -356,7 +368,8 @@ def _scan_edits(raw: bytes, clean: Unstuffed, deletions: Deletions) -> list[Edit
         behind = place + 1
         while gone[behind]:
             behind += 1
-        if not gone[place] and raw[behind : behind + 1] != b"\0":
+        is_restart = place in clean.markers
+        if not gone[place] and not is_restart and raw[behind : behind + 1] != b"\0":
             edits.append(Edit.insert(place + 1, b"\0", "stuffing", Evidence.PROBABLE))
         place = raw.find(b"\xff", place + 1)
     return edits
@@ -379,8 +392,7 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
     edits, unsolved = [*header.edits], [*header.unsolved]
     if scan.clean:
         raw = data[scan.start : scan.end]
-        clean = unstuffed(raw)
-        view = overview(Layout(scan.frame), clean.data)
+        clean, view = scan.read(data)
         damaged = bool(header.edits) or not scan.has_end
         done = repair_scan(view, damaged, deadline, jobs)
         if done.deletions or not done.view.healthy:

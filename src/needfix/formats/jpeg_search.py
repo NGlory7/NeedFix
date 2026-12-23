@@ -95,7 +95,7 @@ class Spot:
     """What is known about the blocks before the first unit, a row or more."""
     lead: int
     """How many of the first units have nothing known above them."""
-    above: Stretch | None
+    above: tuple[Stretch, ...]
     """What is above the units after those, up to one row, as far as it can be read."""
 
 
@@ -225,13 +225,18 @@ def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
     begin = positions[alarm.earliest * kinds] - 8 * _LOOK_BACK
     begin = min(begin, positions[max(0, alarm.earliest - _UNITS_BACK) * kinds])
     begin = max(begin, middle - 8 * (_LONGEST_LOOK - _LOOK_AHEAD))
-    start = bisect_left(positions, begin) // kinds
+    # Junk only has an effect up to the next restart marker.
+    part, part_start, part_end, stop = view.part_of(unit)
+    start = max(part_start, bisect_left(positions, begin) // kinds)
     first = start * kinds
     behind = positions[alarm.latest * kinds] + 8 * _LOOK_AHEAD
     behind = min(behind, max(begin + 8 * _LONGEST_LOOK, middle + 8 * _LOOK_AHEAD))
     # In a detailed picture the units are long, and which one is the first is never certain.
     last = max(bisect_left(positions, behind), (unit + _UNITS_AHEAD) * kinds)
-    last = min(last, len(positions) - 1)
+    last = min(
+        last, len(positions) - 1, part_end * kinds if part_end < layout.units else len(positions)
+    )
+    window_end = positions[last] >> 3 if last < part_end * kinds else stop
     end = min(max(last, alarm.visible * kinds) + layout.row, len(positions) - 1)
     offset = positions[first] >> 3
     known = max(0, first - layout.row - kinds)
@@ -252,19 +257,20 @@ def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
         added.append(round(-too_light if too_light > 0 else max(0, too_dark)))
     for index in range(len(values)):
         values[index] += added[component[index % kinds]]
-    above = stretch(view, top, start - top) if top < start else None
-    if above:
-        above = replace(above, before=_sum(above.before, added), after=_sum(above.after, added))
+    above = tuple(
+        replace(piece, before=_sum(piece.before, added), after=_sum(piece.after, added))
+        for piece in stretches(view, top, start - top)
+    )
     return Spot(
         alarm.visible,
         start,
         offset,
-        view.data[offset : (positions[end] >> 3) + _MARGIN],
+        view.data[offset : min(stop, (positions[end] >> 3) + _MARGIN)],
         positions[first] - 8 * offset,
         _sum(colours, added),
-        (-(-positions[first] >> 3) - offset, (positions[last] >> 3) - offset),
-        min(alarm.visible - start + across, layout.units - start),
-        view.surplus,
+        (-(-positions[first] >> 3) - offset, window_end - offset),
+        min(alarm.visible - start + across, part_end - start),
+        view.surpluses[part],
         scales,
         values,
         view.sizes[known:first],
@@ -277,14 +283,20 @@ def _sum(one: Iterable[int], other: Iterable[int]) -> tuple[int, ...]:
     return tuple(a + b for a, b in zip(one, other, strict=True))
 
 
-def stretch(view: Overview, unit: int, count: int) -> Stretch:
-    """Some units of a scan as they are."""
-    first, last = unit * view.layout.kinds, (unit + count) * view.layout.kinds
-    begin, end = view.positions[first], 8 * len(view.data) - view.bits_left
-    if last < len(view.positions):
-        end = view.positions[last]
-    number = bits(view.data, begin, end)
-    return Stretch(count, view.colours(first), number, end - begin, view.colours(last))
+def stretches(view: Overview, unit: int, count: int) -> list[Stretch]:
+    """Some units of a scan as they are, one stretch for each part between restart markers."""
+    kinds, found = view.layout.kinds, []
+    end = unit + count
+    while unit < end:
+        behind = min(end, view.part_of(unit)[2])
+        first, last = unit * kinds, behind * kinds - 1
+        begin, stop = view.positions[first], view.end_of(last)
+        number = bits(view.data, begin, stop)
+        size = behind - unit
+        before, after = view.colours(first), view.colours_behind(last)
+        found.append(Stretch(size, before, number, stop - begin, after))
+        unit = behind
+    return found
 
 
 class Judge:
@@ -404,7 +416,8 @@ class Judge:
         """
         units, across = spot.units, self._layout.across
         pictures = self._strips.decode(rows, units)
-        above = self._strips.decode([spot.above], spot.above.units) if spot.above else None
+        sizes = [part.units for part in spot.above]
+        above = self._strips.decode(spot.above, max(sizes)) if sizes else None
         if not pictures or (spot.above and not above):
             return None
         ratings = [[0.0] * units for _ in rows]
@@ -431,9 +444,13 @@ class Judge:
             tops = _every(picture, 1, high, 0, edge)
             bottoms = _every(picture, 1, high, 0, high - 1 - edge)
             if above:
-                line = _every(above[number], 1, high, 0, high - 1 - edge)
-                begin, end = spot.lead * wide, min(width, spot.lead * wide + line.width)
-                lines = Image.frombytes("L", (line.width, len(rows)), line.tobytes() * len(rows))
+                lowest = _every(above[number], 1, high, 0, high - 1 - edge)
+                line = b"".join(
+                    lowest.crop((0, row, size * wide, row + 1)).tobytes()
+                    for row, size in enumerate(sizes)
+                )
+                begin, end = spot.lead * wide, min(width, spot.lead * wide + len(line))
+                lines = Image.frombytes("L", (len(line), len(rows)), line * len(rows))
                 add(ratings, spot.lead, wide, _part(tops, begin, end), _part(lines, 0, end - begin))
             if units > across:
                 add(

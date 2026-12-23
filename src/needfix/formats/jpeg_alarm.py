@@ -23,6 +23,7 @@ _LEAST = 8.0
 _MOST = 40
 _FEW = 10
 _UNREADABLE = 50.0
+_LOOK = 600  # bytes of a wrong part that are looked at together
 _TOLERANCE = 4.0
 _LEAST_BLOCKS = 4
 _LEAST_CHANGE = 0.3
@@ -142,7 +143,7 @@ def alarms(view: Overview) -> list[Alarm]:
     if count < across + _LEAST_BLOCKS:
         return _unreadable(view)
     parts = _parts(view, count)
-    found = [*_unreadable(view), *_first_row(parts, count, across)]
+    found = [*_unreadable(view), *_wrong_parts(view), *_first_row(parts, count, across)]
     for unit, shift in _shifted_rows(parts, count, across):
         found.append(_first_unit(parts, count, across, unit, shift))
     for unit in range(across, count - _LEAST_BLOCKS, max(_LEAST_BLOCKS, across // 4)):
@@ -183,6 +184,23 @@ def alarms_for(view: Overview, shift: int) -> list[Alarm]:
         if all(abs(unit - other) > across // 2 for other in units):
             units.append(unit)
     return [_first_unit(parts, count, across, unit, shift) for unit in units]
+
+
+def _wrong_parts(view: Overview) -> list[Alarm]:
+    """With restart markers it is known which parts have too many or too few units."""
+    found: list[Alarm] = []
+    ends = (*view.starts[1:], len(view.data))
+    for number, surplus in enumerate(view.surpluses if len(view.starts) > 1 else ()):
+        if not surplus or len(found) >= _MOST:
+            continue
+        first = number * view.layout.part
+        _, _, last, _ = view.part_of(first)
+        pieces = max(1, -(-(ends[number] - view.starts[number]) // _LOOK))
+        for piece in range(pieces):
+            one, other = (first + (last - first) * n // pieces for n in (piece, piece + 1))
+            unit = (one + other) // 2
+            found.append(Alarm(_UNREADABLE, unit, one, max(one, other - 1), one))
+    return found
 
 
 def _unreadable(view: Overview) -> list[Alarm]:
