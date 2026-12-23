@@ -3,14 +3,17 @@
 import multiprocessing
 import os
 import signal
-from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from typing import Any, Self
 
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
 MAX_JOBS = 61
 """Windows cannot wait for more processes at once."""
 CONTEXT = multiprocessing.get_context("spawn")
 """Start fresh processes on every system. Copies of a running one can break on Linux."""
+_CHECK_INTERVAL = 0.2
 
 
 def ignore_interrupts() -> None:
@@ -41,3 +44,79 @@ def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> 
         yield from pool.map(function, items)
     finally:
         pool.shutdown(cancel_futures=True)
+
+
+_work: Callable[[Any, Any], Any]
+_shared: Any
+
+
+def _start(work: Callable[[Any, Any], Any], shared: object) -> None:
+    global _work, _shared
+    _work, _shared = work, shared
+    ignore_interrupts()
+
+
+def _do(task: object) -> Any:
+    return _work(_shared, task)
+
+
+class Team[S, T, R]:
+    """Processes that all know the same thing and wait for tasks that need it.
+
+    `work` is a function of a module. With one job everything happens in this process.
+    """
+
+    def __init__(self, work: Callable[[S, T], R], shared: S, jobs: int) -> None:
+        self._work = work
+        self._shared = shared
+        self._pool: ProcessPoolExecutor | None = None
+        if jobs > 1:
+            self._pool = ProcessPoolExecutor(min(jobs, MAX_JOBS), CONTEXT, _start, (work, shared))
+
+    def map(self, tasks: Sequence[T], check: Callable[[], None]) -> Iterator[tuple[int, R]]:
+        """The number and the result of every task, in any order.
+
+        `check` is called again and again. It ends the work with an exception.
+        """
+        left = dict(enumerate(tasks))
+        if self._pool is not None:
+            try:
+                for number, result in self._with_others(self._pool, tasks, check):
+                    del left[number]
+                    yield number, result
+                return
+            except BrokenProcessPool:  # perhaps too little memory, so go on alone
+                self.close()
+        for number, task in left.items():
+            check()
+            yield number, self._work(self._shared, task)
+
+    @staticmethod
+    def _with_others(
+        pool: ProcessPoolExecutor, tasks: Sequence[T], check: Callable[[], None]
+    ) -> Iterator[tuple[int, R]]:
+        numbers: dict[Future[R], int] = {}
+        try:
+            for number, task in enumerate(tasks):
+                check()
+                numbers[pool.submit(_do, task)] = number
+            while numbers:
+                done, _ = wait(numbers, _CHECK_INTERVAL, FIRST_COMPLETED)
+                check()
+                for future in done:
+                    number = numbers.pop(future)
+                    yield number, future.result()
+        finally:
+            for future in numbers:
+                future.cancel()
+
+    def close(self) -> None:
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            end_pool(pool)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()

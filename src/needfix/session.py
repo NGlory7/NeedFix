@@ -11,8 +11,6 @@ import io
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -29,7 +27,7 @@ from needfix.formats.png_stream import Header, StreamCheck
 from needfix.identify import FileType
 from needfix.painting import paint
 from needfix.search import Step
-from needfix.workers import CONTEXT, DEFAULT_JOBS, MAX_JOBS, end_pool, ignore_interrupts
+from needfix.workers import DEFAULT_JOBS, MAX_JOBS, Team
 
 DEFAULT_BUDGET = 20.0
 MAX_CHOICES = 12
@@ -42,7 +40,6 @@ _LONGEST_LOOK = 3000
 _FIRST_WINDOWS, _MORE_WINDOWS = 2, 4
 _TASK_SECONDS = 20.0
 _SAVE_SECONDS = 2.0
-_CHECK_INTERVAL = 0.2
 _LONGEST_END = 5.0
 """How long to wait for a calculation that cannot be interrupted. Without its processes, the
 thread ends together with the program."""
@@ -146,18 +143,9 @@ class _State:
 # --- processes ---------------------------------------------------------------
 
 
-_problem: ManyPieces
-
-
-def _start(problem: ManyPieces) -> None:
-    global _problem
-    _problem = problem
-    ignore_interrupts()
-
-
-def _work(task: Task) -> Step[Task, Deletions]:
-    _problem.deadline = time.monotonic() + _TASK_SECONDS
-    return _problem.work(task)
+def _work(problem: ManyPieces, task: Task) -> Step[Task, Deletions]:
+    problem.deadline = time.monotonic() + _TASK_SECONDS
+    return problem.work(task)
 
 
 class _Helpers:
@@ -166,50 +154,22 @@ class _Helpers:
     def __init__(self, problem: ManyPieces, jobs: int) -> None:
         self.problem = problem
         problem.parts = min(jobs, MAX_JOBS)
-        self._pool: ProcessPoolExecutor | None = None
-        if jobs > 1:
-            self._pool = ProcessPoolExecutor(problem.parts, CONTEXT, _start, (problem,))
+        self._team = Team(_work, problem, jobs)
 
     def work(
         self, tasks: Sequence[Task], current: Callable[[], bool]
     ) -> Iterator[Step[Task, Deletions]]:
         """Do all tasks, in any order, unless the person decides something else."""
-        if self._pool is not None:
-            try:
-                yield from self._with_others(self._pool, tasks, current)
-                return
-            except BrokenProcessPool:  # perhaps too little memory, so go on alone
-                self.close()
-        for task in tasks:
+
+        def check() -> None:
             if not current():
                 raise StaleError
-            self.problem.deadline = time.monotonic() + _TASK_SECONDS
-            yield self.problem.work(task)
 
-    @staticmethod
-    def _with_others(
-        pool: ProcessPoolExecutor, tasks: Sequence[Task], current: Callable[[], bool]
-    ) -> Iterator[Step[Task, Deletions]]:
-        waiting = set()
-        try:
-            for task in tasks:
-                if not current():
-                    raise StaleError
-                waiting.add(pool.submit(_work, task))
-            while waiting:
-                done, waiting = wait(waiting, _CHECK_INTERVAL, FIRST_COMPLETED)
-                if not current():
-                    raise StaleError
-                for future in done:
-                    yield future.result()
-        finally:
-            for future in waiting:
-                future.cancel()
+        for _, step in self._team.map(tasks, check):
+            yield step
 
     def close(self) -> None:
-        pool, self._pool = self._pool, None
-        if pool is not None:
-            end_pool(pool)
+        self._team.close()
 
 
 # --- places ------------------------------------------------------------------
