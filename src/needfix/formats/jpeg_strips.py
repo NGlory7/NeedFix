@@ -22,6 +22,7 @@ _MAX_PARTS = 3  # steps that one step is split into
 class Stretch:
     """Whole units of a scan as a number, with the colours in front of and behind them."""
 
+    units: int
     before: tuple[int, ...]
     bits: int
     count: int
@@ -48,13 +49,13 @@ class Strips:
         self._sizes = [frozenset(steps) for steps in self._steps]
         self._empty = [_codes(tables[16 + part.ac]).get(0) for part in parts]
 
-    def decode(self, stretches: Sequence[Stretch], units: int) -> Image.Image | None:
-        """The brightness of the stretches, one below the other. All have as many units.
+    def decode(self, stretches: Sequence[Stretch], units: int) -> list[Image.Image] | None:
+        """The stretches one below the other, filled up to so many units, by component.
 
         Rarely the tables lack a code that is needed for a row. Then there is no picture.
         """
         for leading in range(1, _MAX_LEADING + 1):
-            packed = self._pack(stretches, leading)
+            packed = self._pack(stretches, units, leading)
             if packed is not None:
                 break
         else:
@@ -65,19 +66,20 @@ class Strips:
         with Image.open(file) as image:
             if len(self._frame.components) == 3:
                 image.draft("YCbCr", image.size)
-            picture = image.getchannel(0)
-        return picture.crop((leading * wide, 0, picture.width, picture.height))
+            parts = image.split()
+        return [part.crop((leading * wide, 0, part.width, part.height)) for part in parts]
 
-    def _pack(self, stretches: Sequence[Stretch], leading: int) -> bytes | None:
+    def _pack(self, stretches: Sequence[Stretch], units: int, leading: int) -> bytes | None:
         packed = bytearray()
         rest = open_bits = 0
         colours = (0,) * len(self._frame.components)
         for stretch in stretches:
             steps = [new - old for new, old in zip(stretch.before, colours, strict=True)]
             start = self._leading(steps, leading)
-            if start is None:
+            fill = self._leading([0] * len(steps), units - stretch.units)
+            if start is None or fill is None:
                 return None
-            for number, count in (start, (stretch.bits, stretch.count)):
+            for number, count in (start, (stretch.bits, stretch.count), fill):
                 rest = rest << count | number
                 open_bits += count
             left = open_bits & 7

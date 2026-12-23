@@ -32,8 +32,9 @@ _LAST = 100
 _INVALID = 1000
 _BIGGEST_STEP = 11  # bits of a colour difference
 _PART = 1 << 16  # bytes that are prepared at once
-_LONGEST_BLOCK = 256  # bytes; 64 values of at most 27 bits
-_SKIP = 9  # bits; how far behind an impossible place the next block is assumed
+LONGEST_BLOCK = 256  # bytes; 64 values of at most 27 bits
+SKIP = 9
+"""How many bits behind an impossible place the next block is assumed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +133,7 @@ class Layout:
         if len(parts) == 1:
             one = parts[0]
             parts = (Component(one.id, 1, 1, one.quantiser, one.dc, one.ac),)
-        self._factors = [(part.across, part.down) for part in parts]
+        self.factors = [(part.across, part.down) for part in parts]
         for number, part in enumerate(parts):
             for y in range(part.down):
                 for x in range(part.across):
@@ -149,13 +150,26 @@ class Layout:
             for kind, (number, x, y) in enumerate(self._places)
         )
         """How far back the block above is, or 0 if it is in the same unit."""
+        last = {number: kind for kind, number in enumerate(self.component)}
+        self.leading = tuple(self.component.index(number) for number in sorted(last))
+        """The first block of every component in a unit."""
+        self.previous = tuple(
+            self.kinds + kind - last[number] if kind in self.leading else 1
+            for kind, number in enumerate(self.component)
+        )
+        """How far back the last block of the same component is."""
+
+    def is_coarse(self, number: int) -> bool:
+        """Whether a component has fewer pixels than another one."""
+        most = max(across for across, _ in self.factors), max(down for _, down in self.factors)
+        return self.factors[number] != most
 
     def place(self, index: int) -> tuple[int, int, int]:
         """The component, the column and the row of a block, counted in blocks."""
         unit, kind = divmod(index, self.kinds)
         number, x, y = self._places[kind]
         row, column = divmod(unit, self.across)
-        across, down = self._factors[number]
+        across, down = self.factors[number]
         return number, column * across + x, row * down + y
 
     def read(self, windows: list[int], position: int, kind: int) -> tuple[int, int] | None:
@@ -203,7 +217,8 @@ class Blocks:
     def __init__(self, layout: Layout, data: bytes) -> None:
         self._layout = layout
         self._bits = 8 * len(data)
-        self._windows = _windows(data, 0, len(data) + _LONGEST_BLOCK)
+        self.windows = _windows(data, 0, len(data) + LONGEST_BLOCK)
+        """For every byte the number that it forms with the next two, as `Layout.read` needs it."""
         self._seen: dict[int, tuple[int, int] | None] = {}
 
     def step(self, position: int, kind: int) -> tuple[int, int] | None:
@@ -215,7 +230,7 @@ class Blocks:
             pass
         found = None
         if position < self._bits:
-            found = self._layout.read(self._windows, position, kind)
+            found = self._layout.read(self.windows, position, kind)
         self._seen[key] = found
         return found
 
@@ -225,6 +240,7 @@ class Overview:
     """All blocks of a scan from its start to its end, right or wrong."""
 
     layout: Layout
+    data: bytes
     positions: array[int]
     """Where every block starts, in bits."""
     values: array[int]
@@ -238,16 +254,16 @@ class Overview:
     def step(self, index: int) -> int:
         """The difference between a block and the last one of the same component."""
         index %= len(self.values)
-        before = self.colours(index)
-        return self.values[index] - before[self.layout.component[index % self.layout.kinds]]
+        back = self.layout.previous[index % self.layout.kinds]
+        return self.values[index] - (self.values[index - back] if index >= back else 0)
 
-    def colours(self, index: int) -> list[int]:
+    def colours(self, index: int) -> tuple[int, ...]:
         """The colour of every component in front of a block."""
         found: dict[int, int] = {}
         component, kinds = self.layout.component, self.layout.kinds
-        for i in range(index - 1, max(-1, index - 2 * kinds - 1), -1):
-            found.setdefault(component[i % kinds], self.values[i])
-        return [found.get(number, 0) for number in range(max(component) + 1)]
+        for i in range(max(0, index - 2 * kinds), index):
+            found[component[i % kinds]] = self.values[i]
+        return tuple(found.get(number, 0) for number in range(max(component) + 1))
 
     @property
     def surplus(self) -> float:
@@ -276,14 +292,14 @@ def overview(layout: Layout, data: bytes) -> Overview:
             break
         if position - 8 * begin >= end:
             begin = position >> 3
-            windows = _windows(data, begin, begin + _PART + _LONGEST_BLOCK)
+            windows = _windows(data, begin, begin + _PART + LONGEST_BLOCK)
             end = 8 * _PART
         found = layout.read(windows, position - 8 * begin, kind)
         if found is None:
             if position >= bits - 7:
                 break
             impossible.append(index)
-            following, step = position + _SKIP, 0
+            following, step = position + SKIP, 0
         else:
             following, step = found[0] + 8 * begin, found[1]
         component = layout.component[kind]
@@ -293,7 +309,7 @@ def overview(layout: Layout, data: bytes) -> Overview:
         sizes.append(log2(following - position))
         position = following
         kind = kind + 1 if kind + 1 < layout.kinds else 0
-    return Overview(layout, positions, values, sizes, impossible, bits - position)
+    return Overview(layout, data, positions, values, sizes, impossible, bits - position)
 
 
 def _signature_region(data: bytes, length: int) -> Region:

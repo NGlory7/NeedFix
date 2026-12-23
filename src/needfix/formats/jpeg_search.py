@@ -1,0 +1,708 @@
+"""Find the junk in the scan of a JPEG file by looking at the picture.
+
+Behind a piece of junk the scan is read correctly again, but the picture has moved
+sideways and its colours are off. A row of units does not fit to the row above it then,
+while the row after that one does. So every piece shows itself at one spot, and can be
+looked for there without knowing the others.
+"""
+
+from array import array
+from bisect import bisect_left
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import accumulate
+from math import log2
+from statistics import median
+
+from PIL import Image, ImageChops, ImageMath
+
+from needfix.formats.jpeg_alarm import Alarm, alarms
+from needfix.formats.jpeg_scan import LONGEST_BLOCK, SKIP, Blocks, Layout, Overview
+from needfix.formats.jpeg_strips import Stretch, Strips, bits
+
+LENGTHS = range(1, 25)
+_LOOK_BACK, _LOOK_AHEAD = 300, 110
+"""How many bytes around the first unit that does not fit may hold the junk."""
+_LONGEST_LOOK = 800
+_UNITS_AHEAD = 3
+_DOUBT = 100.0
+"""What it costs a deletion if the scan has the wrong number of units after it."""
+_LEAST_UNITS = 8
+"""A comparison of fewer units means nothing."""
+_MOST_PICTURES = 200
+_CAP = 5.0
+_IMPOSSIBLE = 12.0
+_MARGIN = 700
+"""Bytes behind the part that is compared. With a deletion, less is read of it."""
+_FURTHEST = 1100  # no colour is further away from the middle
+_LIGHTEST = 1023
+_PIXEL_CAP = 40
+_CAPPED = [min(value, _PIXEL_CAP) for value in range(256)]
+_NOTHING = 30
+"""How badly a unit fits that cannot be read at all, for every column of pixels."""
+_NEVER = array("f", [1e9]).tobytes()
+"""Stands for a block that is missing."""
+_BATCH = 1000  # deletions that are rated at once
+_MORE_BLOCKS = 200
+"""How many blocks behind the compared part may move into it."""
+_CLEAR = 800.0, 0.8
+_CERTAIN = 1500.0, 0.5
+"""How much better a picture has to fit, and what may be left of the difference, if the file
+shows other damage too and if it does not. In 180 places of healthy photos the best deletion
+gained at most 750, and three quarters of the difference were left. True ones gained 2800."""
+
+
+@dataclass(frozen=True, slots=True)
+class Scales:
+    """How much neighbouring blocks usually differ, for every component."""
+
+    values: tuple[float, ...]
+    steps: tuple[float, ...]
+    sizes: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Spot:
+    """A place where the picture stops to fit, with all that is needed to look into it."""
+
+    visible: int
+    """The first unit that shows the damage."""
+    first: int
+    """The unit where the search starts. From here on, places are counted in `data`."""
+    offset: int
+    """Where `data` begins in the scan."""
+    data: bytes
+    position: int
+    """The bit where the first unit starts."""
+    colours: tuple[int, ...]
+    window: tuple[int, int]
+    """The bytes where the junk may start."""
+    units: int
+    """How many units are compared, up to a whole row behind the first damaged one."""
+    surplus: float
+    """How many units more than the picture has are in the whole scan."""
+    scales: Scales
+    values: array[float]
+    sizes: array[float]
+    """What is known about the blocks before the first unit, a row or more."""
+    lead: int
+    """How many of the first units have nothing known above them."""
+    above: Stretch | None
+    """What is above the units after those, up to one row, as far as it can be read."""
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """The best deletion at a spot, and how badly the picture fits without and with it."""
+
+    offset: int
+    length: int
+    before: float
+    after: float
+    seams_before: float
+    seams_after: float
+    """The part of it that comes from units that do not fit to the one on the left."""
+    shift: float | None
+    """How many units fewer the scan has then, or None if that is not certain."""
+
+
+def accepted(finding: Finding, suspicious: bool) -> bool:
+    """Whether the deletion makes the picture so much better that it has to be right."""
+    least, share = _CLEAR if suspicious else _CERTAIN
+    if finding.before - finding.after < least or finding.after > share * finding.before:
+        return False
+    # Where a picture changes from one row to the next, deleting something can hide it. But
+    # then units are missing, or those on both sides do not fit to each other.
+    whole = finding.shift == 0 and finding.seams_after <= finding.seams_before
+    return suspicious or whole
+
+
+def _scales(view: Overview) -> Scales:
+    layout = view.layout
+    kinds, count = layout.kinds, max(layout.component) + 1
+    values: list[list[int]] = [[] for _ in range(count)]
+    steps: list[list[int]] = [[] for _ in range(count)]
+    sizes: list[list[float]] = [[] for _ in range(count)]
+    # Not every unit of a large picture is needed to know what is usual.
+    every = max(1, len(view.values) // kinds // 20_000)
+    for first in range(layout.row, len(view.values) - kinds, kinds * every):
+        for kind, component in enumerate(layout.component):
+            index, back = first + kind, layout.above[kind]
+            if back:
+                values[component].append(abs(view.values[index] - view.values[index - back]))
+                sizes[component].append(abs(view.sizes[index] - view.sizes[index - back]))
+            if kind in layout.leading:
+                before = view.values[index - layout.previous[kind]]
+                steps[component].append(abs(view.values[index] - before))
+    return Scales(
+        tuple(max(1.5, 1.6 * median(x or [1])) for x in values),
+        tuple(max(2.0, 1.6 * median(x or [1])) for x in steps),
+        tuple(max(0.15, 1.6 * median(x or [1])) for x in sizes),
+    )
+
+
+type _Weights = list[tuple[int, float, float, float]]
+"""For every kind of block: how far back the one above is, and what a difference to it in
+the colour and in the size costs, and a difference to the one on the left."""
+
+
+def _weights(layout: Layout, scales: Scales) -> _Weights:
+    return [
+        (
+            layout.above[kind],
+            1 / scales.values[component],
+            0.4 / scales.sizes[component],
+            0.3 / scales.steps[component] if kind in layout.leading else 0.0,
+        )
+        for kind, component in enumerate(layout.component)
+    ]
+
+
+def spots(view: Overview) -> list[Spot]:
+    """The places in a scan where junk may be, the clearest one first."""
+    found = alarms(view)
+    scales = _scales(view) if found else None
+    return [_spot(view, scales, alarm) for alarm in found if scales]
+
+
+def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
+    layout, positions = view.layout, view.positions
+    kinds, across = layout.kinds, layout.across
+    unit = alarm.unit
+    middle = positions[unit * kinds]
+    begin = positions[alarm.earliest * kinds] - 8 * _LOOK_BACK
+    begin = max(begin, middle - 8 * (_LONGEST_LOOK - _LOOK_AHEAD))
+    start = bisect_left(positions, begin) // kinds
+    first = start * kinds
+    behind = positions[alarm.latest * kinds] + 8 * _LOOK_AHEAD
+    behind = min(behind, max(begin + 8 * _LONGEST_LOOK, middle + 8 * _LOOK_AHEAD))
+    # In a detailed picture the units are long, and which one is the first is never certain.
+    last = max(bisect_left(positions, behind), (unit + _UNITS_AHEAD) * kinds)
+    last = min(last, len(positions) - 1)
+    end = min(max(last, alarm.visible * kinds) + layout.row, len(positions) - 1)
+    offset = positions[first] >> 3
+    known = max(0, first - layout.row - kinds)
+    # What cannot be read cannot be shown either.
+    unreadable = bisect_left(view.impossible, first)
+    readable = view.impossible[unreadable - 1] // kinds + 1 if unreadable else 0
+    top = min(max(0, start - across, readable), start)
+    return Spot(
+        alarm.visible,
+        start,
+        offset,
+        view.data[offset : (positions[end] >> 3) + _MARGIN],
+        positions[first] - 8 * offset,
+        view.colours(first),
+        (-(-positions[first] >> 3) - offset, (positions[last] >> 3) - offset),
+        min(alarm.visible - start + across, layout.units - start),
+        view.surplus,
+        scales,
+        array("f", view.values[known:first]),
+        view.sizes[known:first],
+        top + across - start,
+        stretch(view, top, start - top) if top < start else None,
+    )
+
+
+def stretch(view: Overview, unit: int, count: int) -> Stretch:
+    """Some units of a scan as they are."""
+    first, last = unit * view.layout.kinds, (unit + count) * view.layout.kinds
+    begin, end = view.positions[first], 8 * len(view.data) - view.bits_left
+    if last < len(view.positions):
+        end = view.positions[last]
+    number = bits(view.data, begin, end)
+    return Stretch(count, view.colours(first), number, end - begin, view.colours(last))
+
+
+class Judge:
+    """Looks into spots of one picture."""
+
+    def __init__(self, layout: Layout) -> None:
+        self._layout = layout
+        self._strips = Strips(layout)
+
+    def __call__(self, spot: Spot, lengths: range = LENGTHS) -> Finding | None:
+        """The best deletion at a spot, or None if nothing can be compared there."""
+        least = max(0, spot.visible - spot.first) + _LEAST_UNITS
+        if spot.units < least:
+            return None
+        search = _Search(self._layout, spot)
+        guesses, rows = [], []
+        for guess in search.guesses(lengths):
+            row = search.row(guess)
+            if row and row.units >= least:
+                guesses.append(guess)
+                rows.append(row)
+        if not rows:
+            return None
+        plain = search.row(None)
+        if plain:
+            rows.append(plain)
+        rated = self._ratings(spot, rows)
+        if rated is None:
+            return None
+        ratings, seams = rated
+        # Not to be readable is only a fault where something is known.
+        nothing = float(_NOTHING * self._layout.frame.unit[0])
+        before = [nothing if n >= spot.lead else nothing / 4 for n in range(spot.units)]
+        seams_before = [0.0] * spot.units
+        if plain:
+            before = ratings.pop()[: plain.units] + before[plain.units :]
+            seams_before = seams.pop()[: plain.units] + seams_before[plain.units :]
+        # Other junk may follow within the row. So the best part of the row counts.
+        best = None
+        limits = list(accumulate(before))
+        for number, (row, rating) in enumerate(zip(rows, ratings, strict=False)):
+            sums = list(accumulate(rating[: row.units]))
+            # In a smooth picture it is hard to see how far the units have to move. But if
+            # this is the last piece of junk, it is known.
+            if search.shift(guesses[number]) != spot.surplus:
+                sums = [rating + _DOUBT for rating in sums]
+            for unit in range(least - 1, len(sums)):
+                if best is None or limits[unit] - sums[unit] > best[0]:
+                    best = limits[unit] - sums[unit], number, unit + 1, limits[unit], sums[unit]
+        assert best is not None
+        _, number, units, without, with_it = best
+        return Finding(
+            spot.offset + guesses[number].offset,
+            guesses[number].length,
+            without,
+            with_it,
+            sum(seams_before[:units]),
+            sum(seams[number][:units]),
+            search.shift(guesses[number]),
+        )
+
+    def _ratings(
+        self, spot: Spot, rows: Sequence[Stretch]
+    ) -> tuple[list[list[float]], list[list[float]]] | None:
+        """How badly every unit of every row fits to the one above it and on the left.
+
+        The second list is only about the ones on the left.
+        """
+        units, across = spot.units, self._layout.across
+        pictures = self._strips.decode(rows, units)
+        above = self._strips.decode([spot.above], spot.above.units) if spot.above else None
+        if not pictures or (spot.above and not above):
+            return None
+        ratings = [[0.0] * units for _ in rows]
+        seams = [[0.0] * units for _ in rows]
+        wide, high = self._layout.frame.unit
+
+        def add(
+            to: list[list[float]], first: int, factor: float, one: Image.Image, other: Image.Image
+        ) -> None:
+            """Rate the units from the first one on by the difference of two images."""
+            count = one.width if one.height > len(rows) else one.width // wide
+            means = _means(ImageChops.difference(one, other), count, len(rows))
+            for row, rating in enumerate(to):
+                for unit, mean in enumerate(means[row * count : (row + 1) * count], first):
+                    rating[unit] += factor * mean
+
+        width, shift = units * wide, across * wide
+        for number, picture in enumerate(pictures):
+            # Colours with fewer pixels are blurred across the edge of a unit.
+            edge = int(self._layout.is_coarse(number))
+            starts = _every(picture, wide, 1, edge, 0)
+            ends = _every(picture, wide, 1, wide - 1 - edge, 0)
+            add(seams, 1, 0.5 * high, _part(starts, 1, units), _part(ends, 0, units - 1))
+            tops = _every(picture, 1, high, 0, edge)
+            bottoms = _every(picture, 1, high, 0, high - 1 - edge)
+            if above:
+                line = _every(above[number], 1, high, 0, high - 1 - edge)
+                begin, end = spot.lead * wide, min(width, spot.lead * wide + line.width)
+                lines = Image.frombytes("L", (line.width, len(rows)), line.tobytes() * len(rows))
+                add(ratings, spot.lead, wide, _part(tops, begin, end), _part(lines, 0, end - begin))
+            if units > across:
+                add(
+                    ratings,
+                    across,
+                    wide,
+                    _part(tops, shift, width),
+                    _part(bottoms, 0, width - shift),
+                )
+        for rating, seam in zip(ratings, seams, strict=True):
+            rating[:] = [a + b for a, b in zip(rating, seam, strict=True)]
+        return ratings, seams
+
+
+def _every(image: Image.Image, wide: int, high: int, x: int, y: int) -> Image.Image:
+    """One pixel of every part of that size."""
+    return image.transform(
+        (image.width // wide, image.height // high),
+        Image.Transform.AFFINE,
+        (wide, 0, x + 0.5 - wide / 2, 0, high, y + 0.5 - high / 2),
+        Image.Resampling.NEAREST,
+    )
+
+
+def _part(image: Image.Image, begin: int, end: int) -> Image.Image:
+    """Some of the columns."""
+    return image.crop((begin, 0, end, image.height))
+
+
+def _means(image: Image.Image, across: int, down: int) -> array[float]:
+    """The means of equal parts. A very different pixel counts no more than a different one."""
+    small = image.point(_CAPPED).convert("F").resize((across, down), Image.Resampling.BOX)
+    means = array("f")
+    means.frombytes(small.tobytes())
+    return means
+
+
+def _costs_of(
+    one: Image.Image, other: Image.Image, factor: Image.Image, cap: Image.Image
+) -> list[float]:
+    """For every row the sum of the differences, each with its factor and its limit."""
+    costs = ImageMath.lambda_eval(
+        lambda of: of["min"](abs(of["one"] - of["other"]) * of["factor"], of["cap"]),
+        one=one,
+        other=other,
+        factor=factor,
+        cap=cap,
+    )
+    means = array("f")
+    means.frombytes(costs.resize((1, one.height), Image.Resampling.BOX).tobytes())
+    return [one.width * mean for mean in means]
+
+
+@dataclass(slots=True)
+class _Path:
+    """Blocks that follow each other. The colours are counted from the first one on."""
+
+    positions: list[int]
+    """Where every block starts, and where the last one ends."""
+    colours: list[tuple[int, ...]]
+    """The colours in front of every block and behind the last one."""
+    costs: list[float]
+    """What the blocks up to here cost without a look at what is above them."""
+    impossible: list[int]
+    values: bytes = b""
+    sizes: bytes = b""
+    joins: int = -1
+    """The block of the main path that comes next, if this is not the main path."""
+
+    @property
+    def count(self) -> int:
+        return len(self.costs) - 1
+
+
+@dataclass(frozen=True, slots=True)
+class _Guess:
+    """A deletion and what follows it."""
+
+    offset: int
+    length: int
+    index: int
+    """The first block that starts behind the deletion."""
+    colours: tuple[int, ...]
+    """The colours in front of it."""
+    path: _Path
+    cost: float
+    values: bytes
+    sizes: bytes
+    """The blocks around the deletion, up to the first one behind it."""
+
+
+class _Search:
+    """All deletions at a spot, rated by the mean colours of the blocks."""
+
+    def __init__(self, layout: Layout, spot: Spot) -> None:
+        self._layout = layout
+        self._spot = spot
+        self._blocks = Blocks(layout, spot.data)
+        self._weights = _weights(layout, spot.scales)
+        self._width = spot.units * layout.kinds
+        self._zero = (0,) * len(spot.colours)
+        self._places: dict[int, int] = {}
+        limit = 8 * len(spot.data)
+        self._main = self._path(spot.position, 0, spot.colours, limit)
+        for index, position in enumerate(self._main.positions[:-1]):
+            self._places[position << 4 | index % layout.kinds] = index
+        self._paths: dict[int, _Path] = {}
+        self._wanted, self._factors = self._above()
+        self._own = self._own_factors()
+        caps = [_CAP] * self._width + [0.4 * _CAP] * self._width
+        self._caps = array("f", caps).tobytes()
+
+    def _above(self) -> tuple[bytes, bytes]:
+        """What the blocks are compared with, and what a difference costs."""
+        spot, kinds = self._spot, self._layout.kinds
+        known = len(spot.values)
+        wanted, factors = array("f"), array("f")
+        for blocks, number in ((spot.values, 1), (spot.sizes, 2)):
+            for index in range(self._width):
+                weight = self._weights[index % kinds]
+                place = known + index - int(weight[0])
+                there = weight[0] and 0 <= place < len(blocks)
+                wanted.append(blocks[place] if there else 0.0)
+                factors.append(weight[number] if there else 0.0)
+        return wanted.tobytes(), factors.tobytes()
+
+    def _own_factors(self) -> list[tuple[int, tuple[bytes, bytes]]]:
+        """What differences to blocks of the same guess cost, by the distance to them."""
+        kinds, found = self._layout.kinds, []
+        for back in sorted({weight[0] for weight in self._weights} - {0}):
+            blocks = [self._weights[index % kinds] for index in range(back, self._width)]
+            if blocks:
+                factors = [weight if weight[0] == back else (0, 0.0, 0.0, 0.0) for weight in blocks]
+                values = array("f", [factor[1] for factor in factors]).tobytes()
+                sizes = array("f", [factor[2] for factor in factors]).tobytes()
+                found.append((back, (values, sizes)))
+        return found
+
+    def _path(self, position: int, kind: int, colours: tuple[int, ...], limit: int) -> _Path:
+        """Follow the blocks up to a bit, or until they join the main path."""
+        layout, places = self._layout, self._places
+        kinds, component = layout.kinds, layout.component
+        path = _Path([position], [colours], [0.0], [])
+        values, sizes = array("f"), array("f")
+        now, cost = list(colours), 0.0
+        while position < limit and len(values) < self._width + _MORE_BLOCKS:
+            joins = places.get(position << 4 | kind)
+            if joins is not None:
+                path.joins = joins
+                break
+            found = self._blocks.step(position, kind)
+            if found is None:
+                path.impossible.append(len(values))
+                following, step = position + SKIP, 0
+                cost += _IMPOSSIBLE
+            else:
+                following, step = found
+            now[component[kind]] += step
+            values.append(now[component[kind]])
+            sizes.append(log2(following - position))
+            by_step = self._weights[kind][3]
+            if by_step:
+                part = abs(step) * by_step
+                cost += part if part < 0.3 * _CAP else 0.3 * _CAP
+            position = following
+            kind = kind + 1 if kind + 1 < kinds else 0
+            path.positions.append(position)
+            path.colours.append(tuple(now))
+            path.costs.append(cost)
+        path.values, path.sizes = values.tobytes(), sizes.tobytes()
+        return path
+
+    def guesses(self, lengths: range) -> list[_Guess]:
+        """One deletion for every way to go on, the best one first."""
+        spot, kinds = self._spot, self._layout.kinds
+        found: list[_Guess] = []
+        block, data, starts = 0, spot.data, self._main.positions
+        # A block that cannot be read may hold the junk, and those behind it are made up.
+        damaged = self._main.impossible[0] if self._main.impossible else self._main.count
+        # Behind the longest deletion there has to be something.
+        stop = min(spot.window[1], len(data) - lengths[-1] - 2)
+        for offset in range(spot.window[0], stop):
+            while block + 1 < self._main.count and starts[block + 1] <= 8 * offset:
+                block += 1
+            for length in lengths:
+                # Deleting as many bytes one place earlier may give the same data.
+                if offset > spot.window[0] and data[offset - 1] == data[offset + length - 1]:
+                    continue
+                joined = None
+                if damaged < block:
+                    joined = self._join(damaged, offset, length)
+                joined = joined or self._join(block, offset, length)
+                if joined is None or joined[1] >= self._width:
+                    continue
+                position, index, colours, cost, values, sizes = joined
+                key = position << 4 | index % kinds
+                path = self._paths.get(key)
+                if path is None:
+                    path = self._path(position, index % kinds, self._zero, 8 * len(data))
+                    self._paths[key] = path
+                found.append(_Guess(offset, length, index, colours, path, cost, values, sizes))
+        costs = self._costs(found)
+        chosen: dict[object, _Guess] = {}
+        for _, number in sorted((cost, number) for number, cost in enumerate(costs)):
+            guess = found[number]
+            path = guess.path
+            way: object = (path.positions[0], guess.index, guess.colours)
+            if path.joins >= 0:
+                way = guess.index + path.count - path.joins, self._sum(guess, path.count)
+            chosen.setdefault(way, guess)
+            if len(chosen) == _MOST_PICTURES:
+                break
+        return [*chosen.values()]
+
+    def shift(self, guess: _Guess) -> float | None:
+        """How many units fewer there are with a deletion."""
+        path = guess.path
+        if path.joins < 0:
+            return None
+        return (path.joins - guess.index - path.count) / self._layout.kinds
+
+    @staticmethod
+    def _sum(guess: _Guess, index: int) -> tuple[int, ...]:
+        """The colours in front of a block of the path behind a deletion."""
+        return tuple(a + b for a, b in zip(guess.colours, guess.path.colours[index], strict=True))
+
+    def _join(
+        self, block: int, offset: int, length: int
+    ) -> tuple[int, int, tuple[int, ...], float, bytes, bytes] | None:
+        """Read the blocks around a deletion.
+
+        Returns the place behind it, the number of the next block, the colours and the cost,
+        and the values and sizes of the blocks around the deletion.
+        """
+        layout, path = self._layout, self._main
+        position, colours, cost = path.positions[block], path.colours[block], path.costs[block]
+        begin = position >> 3
+        windows = self._windows_without(begin, offset, length)
+        position -= 8 * begin
+        end = 8 * (offset - begin)
+        values, sizes = array("f"), array("f")
+        while position < end:
+            kind = block % layout.kinds
+            found = layout.read(windows, position, kind)
+            if found is None:
+                return None
+            following, step = found
+            component = layout.component[kind]
+            value = colours[component] + step
+            colours = (*colours[:component], value, *colours[component + 1 :])
+            values.append(value)
+            sizes.append(log2(following - position))
+            position = following
+            by_step = self._weights[kind][3]
+            if by_step:
+                part = abs(step) * by_step
+                cost += part if part < 0.3 * _CAP else 0.3 * _CAP
+            block += 1
+        position += 8 * (begin + length)
+        return position, block, colours, cost, values.tobytes(), sizes.tobytes()
+
+    def _windows_without(self, begin: int, offset: int, length: int) -> list[int]:
+        """The windows of the data from `begin` on if some bytes are deleted."""
+        windows, data = self._blocks.windows, self._spot.data
+        behind = offset + length
+        joined = data[max(begin, offset - 2) : offset] + data[behind : behind + 2]
+        return [
+            *windows[begin : max(begin, offset - 2)],
+            *(int.from_bytes(joined[i : i + 3]) for i in range(len(joined) - 2)),
+            *windows[behind : behind + LONGEST_BLOCK],
+        ]
+
+    def _costs(self, guesses: list[_Guess]) -> list[float]:
+        """How badly the blocks behind every deletion fit to what is above them."""
+        costs: list[float] = []
+        width = self._width
+        for first in range(0, len(guesses), _BATCH):
+            batch = guesses[first : first + _BATCH]
+            seen, shifts = [], []
+            for guess in batch:
+                blocks, shift, cost = self._blocks_of(guess)
+                seen.append(blocks)
+                shifts.append(shift)
+                costs.append(cost)
+            size = 2 * width, len(batch)
+            blocks_seen = ImageMath.lambda_eval(
+                lambda of: of["seen"] + of["shift"],
+                seen=Image.frombytes("F", size, b"".join(seen)),
+                shift=Image.frombytes("F", size, b"".join(shifts)),
+            )
+            for number, cost in enumerate(self._compared(blocks_seen), first):
+                costs[number] += cost
+        return costs
+
+    def _compared(self, seen: Image.Image) -> list[float]:
+        """What the blocks of every row cost that differ from the ones above them."""
+        width, count = self._width, seen.height
+        size = 2 * width, count
+        total = _costs_of(
+            seen,
+            Image.frombytes("F", size, self._wanted * count),
+            Image.frombytes("F", size, self._factors * count),
+            Image.frombytes("F", size, self._caps * count),
+        )
+        # Behind the first row, the blocks above belong to the same guess.
+        for back, factors in self._own:
+            for part, (begin, cap) in enumerate(((0, _CAP), (width, 0.4 * _CAP))):
+                size = width - back, count
+                own = _costs_of(
+                    _part(seen, begin + back, begin + width),
+                    _part(seen, begin, begin + width - back),
+                    Image.frombytes("F", size, factors[part] * count),
+                    Image.new("F", size, cap),
+                )
+                total = [a + b for a, b in zip(total, own, strict=True)]
+        return total
+
+    def _blocks_of(self, guess: _Guess) -> tuple[bytes, bytes, float]:
+        """The values and sizes of all blocks, what to add to them, and their other costs."""
+        width, main, path, index = self._width, self._main, guess.path, guess.index
+        count = min(path.count, width - index)
+        rest = width - index - count
+        cost = guess.cost + path.costs[count]
+        front, joins = 4 * index - len(guess.values), path.joins
+        values = main.values[:front] + guess.values + path.values[: 4 * count]
+        sizes = main.sizes[:front] + guess.sizes + path.sizes[: 4 * count]
+        shift = bytes(4 * index) + self._tiled(guess.colours, index, count)
+        if rest:
+            if joins >= 0:
+                there = min(rest, main.count - joins)
+                values += main.values[4 * joins : 4 * (joins + there)]
+                sizes += main.sizes[4 * joins : 4 * (joins + there)]
+                cost += main.costs[joins + there] - main.costs[joins]
+                behind = self._sum(guess, path.count)
+                added = tuple(a - b for a, b in zip(behind, main.colours[joins], strict=True))
+                shift += self._tiled(added, index + count, there)
+                rest -= there
+            values += _NEVER * rest
+            sizes += _NEVER * rest
+            shift += bytes(4 * rest)
+        return values + sizes, shift + bytes(4 * width), cost
+
+    def _tiled(self, colours: tuple[int, ...], index: int, count: int) -> bytes:
+        """For so many blocks from `index` on, the number that belongs to the component."""
+        layout = self._layout
+        kind = index % layout.kinds
+        unit = array("f", [colours[number] for number in layout.component]).tobytes()
+        tiles = unit * (count // layout.kinds + 2)
+        return tiles[4 * kind : 4 * (kind + count)]
+
+    def row(self, guess: _Guess | None) -> Stretch | None:
+        """The units that are compared, as far as they can be read, with a deletion or not."""
+        spot, kinds, main = self._spot, self._layout.kinds, self._main
+        index, start, joins, path = 0, 0, 0, main
+        if guess:
+            index, path = guess.index, guess.path
+            start = index + path.count  # here the main path begins
+            joins = path.joins
+        end = spot.units * kinds
+        for bad in path.impossible[:1]:
+            end = min(end, index + bad)
+        if guess and joins >= 0:
+            later = bisect_left(main.impossible, joins)
+            for bad in main.impossible[later : later + 1]:
+                end = min(end, start + bad - joins)
+            end = min(end, start + main.count - joins)
+        else:
+            end = min(end, index + path.count)
+        end -= end % kinds
+        if end <= index or not end:
+            return None
+        if not guess:
+            position, colours = main.positions[end], main.colours[end]
+        elif end <= start:
+            position = path.positions[end - index]
+            colours = self._sum(guess, end - index)
+        else:
+            place = joins + end - start
+            position = main.positions[place]
+            changes = zip(self._sum(guess, path.count), main.colours[joins], strict=True)
+            colours = tuple(
+                there + new - old
+                for there, (new, old) in zip(main.colours[place], changes, strict=True)
+            )
+        if not all(-_LIGHTEST <= value <= _LIGHTEST for value in colours):
+            return None
+        if not guess:
+            number, count = bits(spot.data, spot.position, position), position - spot.position
+        else:
+            cut, goes_on = 8 * guess.offset, 8 * (guess.offset + guess.length)
+            number = bits(spot.data, spot.position, cut) << (position - goes_on)
+            number |= bits(spot.data, goes_on, position)
+            count = cut - spot.position + position - goes_on
+        return Stretch(end // kinds, spot.colours, number, count, colours)
