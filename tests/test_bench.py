@@ -1,7 +1,7 @@
 import pytest
-from images import SAMPLES, png
+from images import SAMPLES, jpeg_photo, png
 
-from needfix.bench import iter_cases, run_bench, run_repair_bench
+from needfix.bench import iter_cases, right_share, run_bench, run_repair_bench
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, JunkStyle, corrupt
 from needfix.edits import apply_edits
@@ -102,7 +102,8 @@ def test_wrong_but_verified_is_counted_separately(tmp_path, monkeypatch):
 
 def test_files_that_cannot_be_proven_are_not_measured(tmp_path):
     (tmp_path / "a.png").write_bytes(png() + b"more")
-    (tmp_path / "b.jpg").write_bytes(SAMPLES[FileType.JPEG](320, 240))
+    (tmp_path / "b.jpg").write_bytes(jpeg_photo(320, 240) + b"more")
+    (tmp_path / "c.jpg").write_bytes(jpeg_photo(320, 240, progressive=True))
     assert run_repair_bench(iter_cases(tmp_path, seed=1), budget=5, jobs=1).counts == {}
 
 
@@ -164,3 +165,23 @@ def test_search_jobs_reach_the_repair(tmp_path, monkeypatch):
     cases = iter_cases(png_folder(tmp_path, 1), seed=1)
     run_repair_bench(cases, budget=1, jobs=1, search_jobs=5)
     assert seen and set(seen) == {5}
+
+
+def test_jpeg_pictures_are_compared_by_what_is_seen(tmp_path, capsys):
+    original = jpeg_photo(240, 160)
+    (tmp_path / "a.jpg").write_bytes(original)
+    summary = run_repair_bench(iter_cases(tmp_path, seed=3, insertions=1), budget=20, jobs=1)
+    nearly, total, share = summary.pictures
+    assert total == 3 and 0 <= nearly <= 3 and 0 <= share <= 1
+    assert main(["bench", str(tmp_path), "--repair", "--count", "1", "--budget", "5"]) == 0
+    assert "/3 JPEG" in capsys.readouterr().out
+
+
+def test_right_share():
+    original = jpeg_photo(240, 160)
+    assert right_share(original, original) == 1
+    assert right_share(original, original[:200]) == 0
+    assert right_share(original, jpeg_photo(160, 240)) == 0
+    start = original.index(b"\xff\xda") + 14
+    middle = (start + len(original)) // 2
+    assert 0.2 < right_share(original, original[:middle] + b"\xff\xd9") < 0.9

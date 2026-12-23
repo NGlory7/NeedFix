@@ -27,6 +27,8 @@ EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 EXIT_INTERRUPTED = 130
+_SUFFIXES = {FileType.JPEG: ".jpg"}
+"""How the names of repaired files end. All others end with `.png`."""
 _REPAIR_EXIT_CODES = {
     Outcome.VERIFIED: EXIT_OK,
     Outcome.OPENS: EXIT_OK,
@@ -89,7 +91,8 @@ def _bench(args: argparse.Namespace) -> int:
             raise NeedFixError(messages.no_images(args.folder))
         exact = {(str(k), str(s)): (c.exact, c.total) for (k, s), c in repaired.counts.items()}
         wrong = sum(counts.falsely_verified for counts in repaired.counts.values())
-        print(messages.repair_bench(exact, args.count, wrong, repaired.seconds))
+        shown = repaired.pictures
+        print(messages.repair_bench(exact, args.count, wrong, repaired.seconds, shown))
         return EXIT_OK
     summary = run_bench(cases)
     if not summary.recognised:
@@ -125,7 +128,12 @@ def _repair(args: argparse.Namespace) -> int:
     _check_budget(args.budget)
     _check_jobs(args.jobs)
     data = read_input(source)
-    output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
+    identification = identify(data)
+    file_type: FileType | None = args.type
+    if file_type is None and identification.best:
+        file_type = identification.best.type
+    suffix = _SUFFIXES.get(file_type or FileType.PNG, ".png")
+    output: Path = args.output or source.with_name(f"{source.stem}.fixed{suffix}")
     # Check the outputs first, so that nobody waits a minute for a refusal.
     check_output(output, source=source, force=args.force)
     if args.report:
@@ -133,10 +141,6 @@ def _repair(args: argparse.Namespace) -> int:
         if output.resolve() == args.report.resolve():
             raise NeedFixError(messages.SAME_OUTPUTS)
 
-    identification = identify(data)
-    file_type: FileType | None = args.type
-    if file_type is None and identification.best:
-        file_type = identification.best.type
     if file_type is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
@@ -168,6 +172,8 @@ def _ui(args: argparse.Namespace) -> int:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
     if not is_supported(identification.best.type):
+        if identification.best.type in REPAIRABLE:
+            raise NeedFixError(messages.no_screen(identification.best.type))
         raise NeedFixError(messages.cannot_repair(identification.best.type))
     try:
         from needfix.ui.app import serve

@@ -1,10 +1,10 @@
 """Knowledge about individual file formats."""
 
-from needfix.formats import jpeg_scan, png, png_repair
+from needfix.formats import jpeg_repair, jpeg_scan, png, png_repair
 from needfix.formats.base import Outcome, Region, RepairResult, Structure
 from needfix.identify import FileType
 
-REPAIRABLE = frozenset({FileType.PNG})
+REPAIRABLE = frozenset({FileType.PNG, FileType.JPEG})
 """The types that `repair` supports."""
 
 __all__ = ["REPAIRABLE", "Outcome", "Region", "RepairResult", "Structure", "analyze", "repair"]
@@ -27,4 +27,6 @@ def repair(file_type: FileType, data: bytes, deadline: float, jobs: int = 1) -> 
     """
     if file_type is FileType.PNG:
         return png_repair.repair(data, deadline, jobs)
+    if file_type is FileType.JPEG:
+        return jpeg_repair.repair(data, deadline, jobs)
     return None

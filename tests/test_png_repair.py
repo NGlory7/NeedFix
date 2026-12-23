@@ -237,7 +237,7 @@ def test_never_claims_a_wrong_result(data):
 
 
 def test_input_is_not_kept_when_nothing_can_be_done():
-    assert repair_any(FileType.JPEG, b"\xff\xd8\xff", time.monotonic() + 1) is None
+    assert repair_any(FileType.GIF, b"GIF89a", time.monotonic() + 1) is None
 
 
 @pytest.mark.parametrize("label", ["IDAT #4", "IEND"])

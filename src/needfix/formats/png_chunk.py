@@ -9,7 +9,8 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
 
-from needfix.crc import Window, accidental_fits, find_deletions, find_end, remove
+from needfix.crc import Window, accidental_fits, find_deletions, find_end
+from needfix.deletions import remove
 from needfix.edits import Edit, Evidence, rewrite
 from needfix.formats.png import CHUNK_NAMES
 

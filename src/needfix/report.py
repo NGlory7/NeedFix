@@ -32,12 +32,7 @@ class ScanReport:
     @property
     def is_healthy(self) -> bool:
         """True only when the whole structure was checked and nothing is wrong."""
-        return (
-            self.structure is not None
-            and self.structure.complete
-            and self.structure.checked
-            and all(region.healthy for region in self.structure.regions)
-        )
+        return self.structure is not None and self.structure.checked and self.structure.healthy
 
 
 def scan(data: bytes, file_type: FileType | None = None) -> ScanReport:
@@ -71,6 +66,8 @@ def render_text(report: ScanReport) -> str:
             lines.append(messages.INCOMPLETE)
         if not report.structure.checked:
             lines.append(messages.NOT_CHECKED)
+        elif report.file_type is FileType.JPEG and report.structure.healthy:
+            lines.append(messages.NOT_PROVEN)
         damaged = [r for r in report.structure.regions if not r.healthy]
         if damaged:
             lines += ["", *(messages.scan_region(region) for region in damaged)]
@@ -119,6 +116,8 @@ def render_repair(
     lines = [messages.repair_type(file_type, match)]
     if result.outcome is Outcome.VERIFIED and not result.edits:
         return "\n".join([*lines, messages.NOTHING_TO_REPAIR])
+    if result.outcome is Outcome.OPENS and not result.edits and result.checked:
+        return "\n".join([*lines, messages.NOTHING_FOUND])
 
     deleted = [e for e in result.edits if e.kind is EditKind.DELETE and e.reason == "junk"]
     if deleted:
@@ -139,6 +138,8 @@ def render_repair(
             lines.append(messages.repair_left_out(edit.offset, edit.length))
 
     lines.append(messages.repair_outcome(result.outcome, result.checks_passed, result.checks_total))
+    if not result.checked:
+        lines.append(messages.NOT_CHECKED)
     if output or result.edits:
         lines.append(messages.repair_output(output))
     else:
@@ -157,6 +158,7 @@ def repair_to_json(
         "outcome": str(result.outcome),
         "checks_passed": result.checks_passed,
         "checks_total": result.checks_total,
+        "checked": result.checked,
         "output": output and str(output),
         "edits": [
             {

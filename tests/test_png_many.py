@@ -5,7 +5,8 @@ import zlib
 import pytest
 from images import png
 
-from needfix.crc import combine, remove
+from needfix.crc import combine
+from needfix.deletions import remove
 from needfix.formats import analyze
 from needfix.formats.png_many import ManyPieces, Task, near_to_far
 from needfix.formats.png_picture import Layout

@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 from test_jpeg_scan import opened
 
 from needfix.formats.jpeg_scan import overview
-from needfix.formats.jpeg_search import Judge, accepted, spots
+from needfix.formats.jpeg_search import LENGTHS, Judge, _Search, accepted, spots
 
 
 def with_junk(layout, scan, *places, seed=0):
@@ -105,3 +105,19 @@ def test_every_spot_stands_alone():
     sent = pickle.loads(pickle.dumps(found[0]))
     assert len(sent.data) < 4000
     assert Judge(layout)(sent) == Judge(layout)(found[0]) is not None
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_picture_is_rated_alike_whatever_it_is_compared_with(seed):
+    """All pictures are decoded together. One that cannot be read would spoil the others."""
+    layout, scan = opened(jpeg_photo(480, 360, 2 * (seed % 2)))
+    data = with_junk(layout, scan, 5000, 5150, 5300, seed=seed)
+    judge = Judge(layout)
+    for spot in spots(overview(layout, data))[:3]:
+        search = _Search(layout, spot)
+        found = [search.row(guess) for guess in search.guesses(LENGTHS)]
+        rows = [row for row in found if row]
+        together, _ = judge._ratings(spot, rows)
+        for row, rating in list(zip(rows, together, strict=True))[::20]:
+            alone = judge._ratings(spot, [row])[0][0]
+            assert abs(sum(alone[: row.units]) - sum(rating[: row.units])) < 100

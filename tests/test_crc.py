@@ -5,7 +5,8 @@ from itertools import pairwise
 
 import pytest
 
-from needfix.crc import LastDeletion, combine, find_deletions, find_end, find_two, remove, shift
+from needfix.crc import LastDeletion, combine, find_deletions, find_end, find_two, shift
+from needfix.deletions import remove
 
 PREFIX = zlib.crc32(b"IDAT")
 

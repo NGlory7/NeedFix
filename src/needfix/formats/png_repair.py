@@ -13,7 +13,7 @@ from itertools import islice, takewhile
 from PIL import Image
 
 from needfix import messages
-from needfix.crc import Deletions, remove
+from needfix.deletions import Deletions, remove
 from needfix.edits import Edit, EditKind, Evidence, apply_edits, rewrite
 from needfix.errors import NeedFixError
 from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult

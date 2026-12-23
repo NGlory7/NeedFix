@@ -7,16 +7,16 @@ looked for there without knowing the others.
 """
 
 from array import array
-from bisect import bisect_left
-from collections.abc import Sequence
-from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from itertools import accumulate
 from math import log2
 from statistics import median
 
 from PIL import Image, ImageChops, ImageMath
 
-from needfix.formats.jpeg_alarm import Alarm, alarms
+from needfix.formats.jpeg_alarm import Alarm, alarms, alarms_for
 from needfix.formats.jpeg_scan import LONGEST_BLOCK, SKIP, Blocks, Layout, Overview
 from needfix.formats.jpeg_strips import Stretch, Strips, bits
 
@@ -24,32 +24,40 @@ LENGTHS = range(1, 25)
 _LOOK_BACK, _LOOK_AHEAD = 300, 110
 """How many bytes around the first unit that does not fit may hold the junk."""
 _LONGEST_LOOK = 800
-_UNITS_AHEAD = 3
+_UNITS_BACK, _UNITS_AHEAD = 8, 3
 _DOUBT = 100.0
 """What it costs a deletion if the scan has the wrong number of units after it."""
-_LEAST_UNITS = 8
-"""A comparison of fewer units means nothing."""
+_LEAST_UNITS = 3
+"""A comparison of fewer units behind the first damaged one means nothing."""
 _MOST_PICTURES = 200
+_SAME_WAY = 4
+_SAME_SHIFT = 0.01
 _CAP = 5.0
 _IMPOSSIBLE = 12.0
 _MARGIN = 700
 """Bytes behind the part that is compared. With a deletion, less is read of it."""
 _FURTHEST = 1100  # no colour is further away from the middle
-_LIGHTEST = 1023
+_DARKEST, _LIGHTEST = -1536, 1528
+"""Limits for the mean of a block, in eighths of a shade from the middle. A decoder shows
+colours beyond the possible ones as black or white, which looks smooth. Junk further in front
+may have changed all colours a little, so there is some room."""
 _PIXEL_CAP = 40
 _CAPPED = [min(value, _PIXEL_CAP) for value in range(256)]
 _NOTHING = 30
 """How badly a unit fits that cannot be read at all, for every column of pixels."""
 _NEVER = array("f", [1e9]).tobytes()
 """Stands for a block that is missing."""
+_FAR = 1e9
+_LONGEST_WAY = 300
+"""After so many blocks the right deletion has led back to the blocks behind the junk."""
 _BATCH = 1000  # deletions that are rated at once
 _MORE_BLOCKS = 200
 """How many blocks behind the compared part may move into it."""
-_CLEAR = 800.0, 0.8
-_CERTAIN = 1500.0, 0.5
-"""How much better a picture has to fit, and what may be left of the difference, if the file
-shows other damage too and if it does not. In 180 places of healthy photos the best deletion
-gained at most 750, and three quarters of the difference were left. True ones gained 2800."""
+_LEAST_GAIN, _CERTAIN_GAIN, _OBVIOUS_GAIN = 800.0, 1500.0, 4000.0
+"""How much better the picture has to fit, if the file shows other damage too and if it
+does not. In healthy photos no deletion gained more than 750, and true ones gain thousands."""
+_OBVIOUS_BREAKS = 1500.0
+_AROUND = 8  # units behind a deletion that may be broken
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,22 +107,36 @@ class Finding:
     length: int
     before: float
     after: float
-    seams_before: float
-    seams_after: float
-    """The part of it that comes from units that do not fit to the one on the left."""
+    breaks_before: float
+    breaks_after: float
+    """How badly the units around the deletion fit to the ones on their left."""
     shift: float | None
     """How many units fewer the scan has then, or None if that is not certain."""
 
 
 def accepted(finding: Finding, suspicious: bool) -> bool:
-    """Whether the deletion makes the picture so much better that it has to be right."""
-    least, share = _CLEAR if suspicious else _CERTAIN
-    if finding.before - finding.after < least or finding.after > share * finding.before:
-        return False
-    # Where a picture changes from one row to the next, deleting something can hide it. But
-    # then units are missing, or those on both sides do not fit to each other.
-    whole = finding.shift == 0 and finding.seams_after <= finding.seams_before
-    return suspicious or whole
+    """Whether the deletion makes the picture so much better that it has to be right.
+
+    Where the picture changes from one row to the next, deleting something can hide that.
+    But junk also leaves broken blocks that do not fit to each other, and they are gone
+    without it. Deleting anything else leaves such blocks.
+    """
+    gain = finding.before - finding.after
+    left = finding.after / max(1.0, finding.before)
+    broken = finding.breaks_after / max(1.0, finding.breaks_before)
+    if suspicious:
+        return gain >= _LEAST_GAIN and (
+            (left <= 0.8 and broken <= 0.85) or (left <= 0.45 and broken <= 1.2)
+        )
+    obvious = gain >= _OBVIOUS_GAIN and finding.breaks_before >= _OBVIOUS_BREAKS
+    if obvious and left <= 0.5 and broken <= 0.5:
+        return True
+    # In a file without other damage, one deletion has to leave the right number of units.
+    return (
+        finding.shift == 0
+        and gain >= _CERTAIN_GAIN
+        and ((left <= 0.65 and broken <= 0.7) or (left <= 0.5 and broken <= 1))
+    )
 
 
 def _scales(view: Overview) -> Scales:
@@ -158,11 +180,40 @@ def _weights(layout: Layout, scales: Scales) -> _Weights:
     ]
 
 
-def spots(view: Overview) -> list[Spot]:
-    """The places in a scan where junk may be, the clearest one first."""
-    found = alarms(view)
+def beside(view: Overview, spot: Spot, forward: bool) -> Spot | None:
+    """The same damage, but the junk is looked for behind or in front of the last place."""
+    place = 8 * (spot.offset + spot.window[forward])
+    unit = min(bisect_left(view.positions, place) // view.layout.kinds, view.layout.units - 1)
+    if not forward and not spot.first or unit * view.layout.kinds >= len(view.positions):
+        return None
+    alarm = Alarm(0.0, unit, unit, unit, max(unit, spot.visible))
+    return _spot(view, spot.scales, alarm)
+
+
+def spot_at(view: Overview, place: int) -> Spot | None:
+    """The spot around a byte of the scan."""
+    unit = max(0, bisect_right(view.positions, 8 * place) - 1) // view.layout.kinds
+    if unit >= view.layout.units or not view.values:
+        return None
+    return _spot(view, _scales(view), Alarm(0.0, unit, unit, unit, unit))
+
+
+def spots(view: Overview, shift: int | None = None) -> list[Spot]:
+    """The places in a scan where junk may be, the clearest one first.
+
+    If it is known how many units the last piece of junk has added, less is enough to
+    suspect a place.
+    """
+    found = alarms(view) if shift is None else alarms_for(view, shift)
     scales = _scales(view) if found else None
     return [_spot(view, scales, alarm) for alarm in found if scales]
+
+
+def _limits(layout: Layout) -> list[tuple[int, int]]:
+    """The darkest and the lightest colour of every component."""
+    frame = layout.frame
+    steps = [frame.quantisers[part.quantiser][0] for part in frame.components]
+    return [(_DARKEST // step - 1, _LIGHTEST // step + 1) for step in steps]
 
 
 def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
@@ -171,6 +222,7 @@ def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
     unit = alarm.unit
     middle = positions[unit * kinds]
     begin = positions[alarm.earliest * kinds] - 8 * _LOOK_BACK
+    begin = min(begin, positions[max(0, alarm.earliest - _UNITS_BACK) * kinds])
     begin = max(begin, middle - 8 * (_LONGEST_LOOK - _LOOK_AHEAD))
     start = bisect_left(positions, begin) // kinds
     first = start * kinds
@@ -186,22 +238,42 @@ def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
     unreadable = bisect_left(view.impossible, first)
     readable = view.impossible[unreadable - 1] // kinds + 1 if unreadable else 0
     top = min(max(0, start - across, readable), start)
+    colours = view.colours(first)
+    values = array("f", view.values[known:first])
+    component = layout.component
+    added = []
+    for number, (low, high) in enumerate(_limits(layout)):
+        seen: list[float] = [colours[number]]
+        for kind in range(kinds):
+            if component[kind] == number:
+                seen += values[kind::kinds]
+        too_light, too_dark = max(seen) - high, low - min(seen)
+        added.append(round(-too_light if too_light > 0 else max(0, too_dark)))
+    for index in range(len(values)):
+        values[index] += added[component[index % kinds]]
+    above = stretch(view, top, start - top) if top < start else None
+    if above:
+        above = replace(above, before=_sum(above.before, added), after=_sum(above.after, added))
     return Spot(
         alarm.visible,
         start,
         offset,
         view.data[offset : (positions[end] >> 3) + _MARGIN],
         positions[first] - 8 * offset,
-        view.colours(first),
+        _sum(colours, added),
         (-(-positions[first] >> 3) - offset, (positions[last] >> 3) - offset),
         min(alarm.visible - start + across, layout.units - start),
         view.surplus,
         scales,
-        array("f", view.values[known:first]),
+        values,
         view.sizes[known:first],
         top + across - start,
-        stretch(view, top, start - top) if top < start else None,
+        above,
     )
+
+
+def _sum(one: Iterable[int], other: Iterable[int]) -> tuple[int, ...]:
+    return tuple(a + b for a, b in zip(one, other, strict=True))
 
 
 def stretch(view: Overview, unit: int, count: int) -> Stretch:
@@ -221,21 +293,31 @@ class Judge:
         self._layout = layout
         self._strips = Strips(layout)
 
-    def __call__(self, spot: Spot, lengths: range = LENGTHS) -> Finding | None:
-        """The best deletion at a spot, or None if nothing can be compared there."""
+    def __call__(
+        self,
+        spot: Spot,
+        lengths: range = LENGTHS,
+        shift: float | None = None,
+        instead: tuple[int, int] | None = None,
+    ) -> Finding | None:
+        """The best deletion at a spot, or None if nothing can be compared there.
+
+        With a shift, only deletions count that take so many units away. The picture is
+        compared with the one without a deletion, or with the one that has another `instead`.
+        """
         least = max(0, spot.visible - spot.first) + _LEAST_UNITS
-        if spot.units < least:
+        if spot.units < least + _LEAST_UNITS:
             return None
         search = _Search(self._layout, spot)
         guesses, rows = [], []
-        for guess in search.guesses(lengths):
+        for guess in search.guesses(lengths, shift):
             row = search.row(guess)
             if row and row.units >= least:
                 guesses.append(guess)
                 rows.append(row)
         if not rows:
             return None
-        plain = search.row(None)
+        plain = search.row(search.guess(*instead) if instead else None)
         if plain:
             rows.append(plain)
         rated = self._ratings(spot, rows)
@@ -244,8 +326,9 @@ class Judge:
         ratings, seams = rated
         # Not to be readable is only a fault where something is known.
         nothing = float(_NOTHING * self._layout.frame.unit[0])
-        before = [nothing if n >= spot.lead else nothing / 4 for n in range(spot.units)]
-        seams_before = [0.0] * spot.units
+        missing = [nothing if n >= spot.lead else nothing / 4 for n in range(spot.units)]
+        before = missing
+        seams_before = [nothing] * spot.units
         if plain:
             before = ratings.pop()[: plain.units] + before[plain.units :]
             seams_before = seams.pop()[: plain.units] + seams_before[plain.units :]
@@ -254,23 +337,31 @@ class Judge:
         limits = list(accumulate(before))
         for number, (row, rating) in enumerate(zip(rows, ratings, strict=False)):
             sums = list(accumulate(rating[: row.units]))
+            first = least - 1
+            if instead:  # two deletions have to be compared as a whole
+                sums = list(accumulate(rating[: row.units] + missing[row.units :]))
+                first = spot.units - 1
             # In a smooth picture it is hard to see how far the units have to move. But if
             # this is the last piece of junk, it is known.
-            if search.shift(guesses[number]) != spot.surplus:
+            shift = search.shift(guesses[number])
+            if shift is None or abs(shift - spot.surplus) >= _SAME_SHIFT:
                 sums = [rating + _DOUBT for rating in sums]
-            for unit in range(least - 1, len(sums)):
+            for unit in range(first, len(sums)):
                 if best is None or limits[unit] - sums[unit] > best[0]:
                     best = limits[unit] - sums[unit], number, unit + 1, limits[unit], sums[unit]
         assert best is not None
         _, number, units, without, with_it = best
+        guess = guesses[number]
+        unit = guess.index // self._layout.kinds
+        around = slice(max(0, unit - 1), unit + _AROUND)
         return Finding(
-            spot.offset + guesses[number].offset,
-            guesses[number].length,
+            spot.offset + guess.offset,
+            guess.length,
             without,
             with_it,
-            sum(seams_before[:units]),
-            sum(seams[number][:units]),
-            search.shift(guesses[number]),
+            sum(seams_before[around]),
+            sum(seams[number][around]),
+            search.shift(guess),
         )
 
     def _ratings(
@@ -369,6 +460,8 @@ def _costs_of(
 class _Path:
     """Blocks that follow each other. The colours are counted from the first one on."""
 
+    kind: int
+    """The kind of the first block."""
     positions: list[int]
     """Where every block starts, and where the last one ends."""
     colours: list[tuple[int, ...]]
@@ -413,9 +506,10 @@ class _Search:
         self._weights = _weights(layout, spot.scales)
         self._width = spot.units * layout.kinds
         self._zero = (0,) * len(spot.colours)
+        self._limits = _limits(layout)
         self._places: dict[int, int] = {}
         limit = 8 * len(spot.data)
-        self._main = self._path(spot.position, 0, spot.colours, limit)
+        self._main = self._path(spot.position, 0, spot.colours, limit, self._width + _MORE_BLOCKS)
         for index, position in enumerate(self._main.positions[:-1]):
             self._places[position << 4 | index % layout.kinds] = index
         self._paths: dict[int, _Path] = {}
@@ -450,14 +544,16 @@ class _Search:
                 found.append((back, (values, sizes)))
         return found
 
-    def _path(self, position: int, kind: int, colours: tuple[int, ...], limit: int) -> _Path:
+    def _path(
+        self, position: int, kind: int, colours: tuple[int, ...], end: int, most: int
+    ) -> _Path:
         """Follow the blocks up to a bit, or until they join the main path."""
         layout, places = self._layout, self._places
         kinds, component = layout.kinds, layout.component
-        path = _Path([position], [colours], [0.0], [])
+        path = _Path(kind, [position], [colours], [0.0], [])
         values, sizes = array("f"), array("f")
         now, cost = list(colours), 0.0
-        while position < limit and len(values) < self._width + _MORE_BLOCKS:
+        while position < end and len(values) < most:
             joins = places.get(position << 4 | kind)
             if joins is not None:
                 path.joins = joins
@@ -484,13 +580,12 @@ class _Search:
         path.values, path.sizes = values.tobytes(), sizes.tobytes()
         return path
 
-    def guesses(self, lengths: range) -> list[_Guess]:
-        """One deletion for every way to go on, the best one first."""
-        spot, kinds = self._spot, self._layout.kinds
+    def guesses(self, lengths: range, shift: float | None = None) -> list[_Guess]:
+        """A few deletions for every way to go on, the best one first."""
+        spot = self._spot
         found: list[_Guess] = []
         block, data, starts = 0, spot.data, self._main.positions
-        # A block that cannot be read may hold the junk, and those behind it are made up.
-        damaged = self._main.impossible[0] if self._main.impossible else self._main.count
+
         # Behind the longest deletion there has to be something.
         stop = min(spot.window[1], len(data) - lengths[-1] - 2)
         for offset in range(spot.window[0], stop):
@@ -500,31 +595,56 @@ class _Search:
                 # Deleting as many bytes one place earlier may give the same data.
                 if offset > spot.window[0] and data[offset - 1] == data[offset + length - 1]:
                     continue
-                joined = None
-                if damaged < block:
-                    joined = self._join(damaged, offset, length)
-                joined = joined or self._join(block, offset, length)
-                if joined is None or joined[1] >= self._width:
-                    continue
-                position, index, colours, cost, values, sizes = joined
-                key = position << 4 | index % kinds
-                path = self._paths.get(key)
-                if path is None:
-                    path = self._path(position, index % kinds, self._zero, 8 * len(data))
-                    self._paths[key] = path
-                found.append(_Guess(offset, length, index, colours, path, cost, values, sizes))
-        costs = self._costs(found)
-        chosen: dict[object, _Guess] = {}
-        for _, number in sorted((cost, number) for number, cost in enumerate(costs)):
-            guess = found[number]
+                guess = self._guess(block, offset, length)
+                if guess:
+                    found.append(guess)
+        return self._best(found, shift)
+
+    def guess(self, offset: int, length: int) -> _Guess | None:
+        """One certain deletion."""
+        block = bisect_right(self._main.positions, 8 * offset) - 1
+        return self._guess(min(block, self._main.count - 1), offset, length)
+
+    def _guess(self, block: int, offset: int, length: int) -> _Guess | None:
+        """A deletion behind the start of a block."""
+        # A block that cannot be read may hold the junk, and those behind it are made up.
+        joined = None
+        if self._main.impossible and self._main.impossible[0] < block:
+            joined = self._join(self._main.impossible[0], offset, length)
+        joined = joined or self._join(block, offset, length)
+        if joined is None or joined[1] >= self._width:
+            return None
+        position, index, colours, cost, values, sizes = joined
+        kind = index % self._layout.kinds
+        key = position << 4 | kind
+        path = self._paths.get(key)
+        if path is None:
+            limit = min(self._width, _LONGEST_WAY)
+            path = self._path(position, kind, self._zero, 8 * len(self._spot.data), limit)
+            self._paths[key] = path
+        if path.joins < 0 and path.count >= _LONGEST_WAY:
+            return None
+        return _Guess(offset, length, index, colours, path, cost, values, sizes)
+
+    def _best(self, found: list[_Guess], shift: float | None) -> list[_Guess]:
+        """Compare only the most promising deletions of every way to go on."""
+        ways: dict[object, list[tuple[float, int]]] = {}
+        for number, guess in enumerate(found):
             path = guess.path
+            if shift is not None and not self._moves_by(guess, shift):
+                continue
             way: object = (path.positions[0], guess.index, guess.colours)
             if path.joins >= 0:
-                way = guess.index + path.count - path.joins, self._sum(guess, path.count)
-            chosen.setdefault(way, guess)
-            if len(chosen) == _MOST_PICTURES:
-                break
-        return [*chosen.values()]
+                way = guess.index + path.count - path.joins, self._change(guess)
+            ways.setdefault(way, []).append((guess.cost + path.costs[-1], number))
+        few = [found[n] for way in ways.values() for _, n in sorted(way)[:_SAME_WAY]]
+        costs = self._costs(few)
+        order = sorted(range(len(few)), key=lambda n: (costs[n], few[n].offset, few[n].length))
+        return [few[number] for number in order[:_MOST_PICTURES]]
+
+    def _moves_by(self, guess: _Guess, shift: float) -> bool:
+        found = self.shift(guess)
+        return found is not None and abs(found - shift) < _SAME_SHIFT
 
     def shift(self, guess: _Guess) -> float | None:
         """How many units fewer there are with a deletion."""
@@ -533,10 +653,15 @@ class _Search:
             return None
         return (path.joins - guess.index - path.count) / self._layout.kinds
 
+    def _change(self, guess: _Guess) -> tuple[int, ...]:
+        """How the colours of the main path change where the path of a guess joins it."""
+        there = self._main.colours[guess.path.joins]
+        return tuple(a - b for a, b in zip(self._sum(guess, guess.path.count), there, strict=True))
+
     @staticmethod
     def _sum(guess: _Guess, index: int) -> tuple[int, ...]:
         """The colours in front of a block of the path behind a deletion."""
-        return tuple(a + b for a, b in zip(guess.colours, guess.path.colours[index], strict=True))
+        return _sum(guess.colours, guess.path.colours[index])
 
     def _join(
         self, block: int, offset: int, length: int
@@ -645,9 +770,7 @@ class _Search:
                 values += main.values[4 * joins : 4 * (joins + there)]
                 sizes += main.sizes[4 * joins : 4 * (joins + there)]
                 cost += main.costs[joins + there] - main.costs[joins]
-                behind = self._sum(guess, path.count)
-                added = tuple(a - b for a, b in zip(behind, main.colours[joins], strict=True))
-                shift += self._tiled(added, index + count, there)
+                shift += self._tiled(self._change(guess), index + count, there)
                 rest -= there
             values += _NEVER * rest
             sizes += _NEVER * rest
@@ -662,12 +785,40 @@ class _Search:
         tiles = unit * (count // layout.kinds + 2)
         return tiles[4 * kind : 4 * (kind + count)]
 
+    def _first_wrong(self, path: _Path, begin: int, added: tuple[int, ...], count: int) -> int:
+        """How many blocks have a possible colour, if something is added to all of them.
+
+        Junk further in front may have given them impossible ones before. That is no fault
+        of the deletion, unless they are even further away now.
+        """
+        layout = self._layout
+        values = array("f")
+        values.frombytes(path.values[4 * begin : 4 * (begin + max(0, count))])
+        first_kind = self._kind_of(path, begin)
+        first = count
+        for place in range(min(layout.kinds, len(values))):
+            component = layout.component[(first_kind + place) % layout.kinds]
+            more, limits = added[component], self._limits[component]
+            low = limits[0] - more if more < 0 or path is not self._main else -_FAR
+            high = limits[1] - more if more > 0 or path is not self._main else _FAR
+            same = values[place :: layout.kinds]
+            if min(same) < low or max(same) > high:
+                bad = next(n for n, value in enumerate(same) if not low <= value <= high)
+                first = min(first, place + bad * layout.kinds)
+        return first
+
+    def _kind_of(self, path: _Path, index: int) -> int:
+        return (path.kind + index) % self._layout.kinds
+
     def row(self, guess: _Guess | None) -> Stretch | None:
         """The units that are compared, as far as they can be read, with a deletion or not."""
         spot, kinds, main = self._spot, self._layout.kinds, self._main
         index, start, joins, path = 0, 0, 0, main
         if guess:
             index, path = guess.index, guess.path
+            front = index - len(guess.values) // 4
+            if main.impossible and main.impossible[0] < front:
+                return None  # what is in front of the deletion cannot be read
             start = index + path.count  # here the main path begins
             joins = path.joins
         end = spot.units * kinds
@@ -680,6 +831,11 @@ class _Search:
             end = min(end, start + main.count - joins)
         else:
             end = min(end, index + path.count)
+        if guess:
+            end = min(end, index + self._first_wrong(path, 0, guess.colours, end - index))
+            if start < end:
+                changes = self._change(guess)
+                end = min(end, start + self._first_wrong(main, joins, changes, end - start))
         end -= end % kinds
         if end <= index or not end:
             return None
@@ -691,13 +847,8 @@ class _Search:
         else:
             place = joins + end - start
             position = main.positions[place]
-            changes = zip(self._sum(guess, path.count), main.colours[joins], strict=True)
-            colours = tuple(
-                there + new - old
-                for there, (new, old) in zip(main.colours[place], changes, strict=True)
-            )
-        if not all(-_LIGHTEST <= value <= _LIGHTEST for value in colours):
-            return None
+            colours = _sum(main.colours[place], self._change(guess))
+
         if not guess:
             number, count = bits(spot.data, spot.position, position), position - spot.position
         else:

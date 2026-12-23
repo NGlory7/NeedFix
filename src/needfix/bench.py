@@ -8,13 +8,13 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from needfix import messages
 from needfix.corrupt import CorruptionOptions, CorruptionResult, JunkStyle, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import read_input
-from needfix.formats import REPAIRABLE, Outcome, repair
+from needfix.formats import REPAIRABLE, Outcome, analyze, repair
 from needfix.formats.png import SIGNATURE
 from needfix.identify import FileType, identify
 from needfix.workers import run_all
@@ -52,6 +52,41 @@ class RepairCounts:
     verified: int = 0
     falsely_verified: int = 0
     total: int = 0
+    nearly_right: int = 0
+    """Pictures of which at least 95 % are right. Only JPEG files are compared this way."""
+    right: float = 0.0
+    """The sum of the shares that are right."""
+
+    def __add__(self, other: "RepairCounts") -> "RepairCounts":
+        return RepairCounts(
+            self.exact + other.exact,
+            self.verified + other.verified,
+            self.falsely_verified + other.falsely_verified,
+            self.total + other.total,
+            self.nearly_right + other.nearly_right,
+            self.right + other.right,
+        )
+
+
+_NEARLY = 0.95
+_SAME_SHADE = 6
+
+
+def right_share(original: bytes, repaired: bytes) -> float:
+    """How much of a picture has the right brightness, looked at in squares of 8 pixels."""
+    try:
+        one, other = (_brightness(data) for data in (original, repaired))
+    except (OSError, SyntaxError, ValueError):
+        return 0.0
+    if one.size != other.size:
+        return 0.0
+    squares = ImageChops.difference(one, other).reduce(8).tobytes()
+    return sum(value <= _SAME_SHADE for value in squares) / len(squares)
+
+
+def _brightness(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data)) as image:
+        return image.convert("L")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +95,16 @@ class RepairSummary:
 
     counts: Mapping[tuple[FileType, JunkStyle], RepairCounts]
     seconds: tuple[float, ...]
+
+    @property
+    def pictures(self) -> tuple[int, int, float] | None:
+        """How many JPEG pictures are nearly right, how many there are, and the mean share."""
+        cases = [counts for (kind, _), counts in self.counts.items() if kind is FileType.JPEG]
+        total = sum(counts.total for counts in cases)
+        if not total:
+            return None
+        share = sum(counts.right for counts in cases) / total
+        return sum(counts.nearly_right for counts in cases), total, share
 
 
 def _recognised_as(data: bytes) -> FileType | None:
@@ -158,9 +203,7 @@ class _RepairTask:
 def _repair_case(task: _RepairTask) -> tuple[BenchCase, RepairCounts, float] | None:
     """Repair one case, or return None when even the original cannot be proven right."""
     case = task.case
-    start = time.monotonic()
-    healthy = repair(case.type, case.original, start + task.budget, task.search_jobs)
-    if healthy is None or healthy.edits or healthy.outcome is not Outcome.VERIFIED:
+    if not _is_proven(case, task):
         return None
     start = time.monotonic()
     result = repair(case.type, case.damaged.data, start + task.budget, task.search_jobs)
@@ -169,7 +212,19 @@ def _repair_case(task: _RepairTask) -> tuple[BenchCase, RepairCounts, float] | N
         return None
     exact = result.data == case.original
     verified = result.outcome is Outcome.VERIFIED
-    return case, RepairCounts(exact, verified, verified and not exact, 1), seconds
+    share = right_share(case.original, result.data) if case.type is FileType.JPEG else 0.0
+    counts = RepairCounts(exact, verified, verified and not exact, 1, share >= _NEARLY, share)
+    return case, counts, seconds
+
+
+def _is_proven(case: BenchCase, task: _RepairTask) -> bool:
+    """Whether the original is right, as far as its format allows to prove it."""
+    if case.type is FileType.JPEG:
+        structure = analyze(case.type, case.original)
+        return structure is not None and structure.checked and structure.healthy
+    start = time.monotonic()
+    result = repair(case.type, case.original, start + task.budget, task.search_jobs)
+    return result is not None and not result.edits and result.outcome is Outcome.VERIFIED
 
 
 def run_repair_bench(
@@ -183,12 +238,6 @@ def run_repair_bench(
         if result is None:
             continue
         case, new, duration = result
-        old = counts.get((case.type, case.style), RepairCounts())
-        counts[case.type, case.style] = RepairCounts(
-            old.exact + new.exact,
-            old.verified + new.verified,
-            old.falsely_verified + new.falsely_verified,
-            old.total + new.total,
-        )
+        counts[case.type, case.style] = counts.get((case.type, case.style), RepairCounts()) + new
         seconds.append(duration)
     return RepairSummary(counts, tuple(seconds))

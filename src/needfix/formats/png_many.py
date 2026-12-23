@@ -10,16 +10,8 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import accumulate, islice
 
-from needfix.crc import (
-    Deletions,
-    LastDeletion,
-    Window,
-    combine,
-    find_deletions,
-    find_two,
-    remove,
-    shift,
-)
+from needfix.crc import LastDeletion, Window, combine, find_deletions, find_two, shift
+from needfix.deletions import Deletions, remove
 from needfix.formats.png_picture import Layout
 from needfix.formats.png_search import LENGTHS, Picture, find_alarms, guesses
 from needfix.formats.png_stream import Header, StreamCheck

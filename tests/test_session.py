@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 from images import chunk, photo, png, png_of_kind
 from PIL import Image
 
-from needfix.crc import remove
+from needfix.deletions import remove
 from needfix.formats import analyze
 from needfix.formats.base import Outcome
 from needfix.identify import FileType

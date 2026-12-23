@@ -8,7 +8,7 @@ are smooth and others are not.
 
 from array import array
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 from statistics import median
 
@@ -21,9 +21,11 @@ _SHIFTS = range(-8, 17)
 _CAP = 5.0
 _LEAST = 8.0
 _MOST = 40
+_FEW = 10
 _UNREADABLE = 50.0
 _TOLERANCE = 4.0
 _LEAST_BLOCKS = 4
+_LEAST_CHANGE = 0.3
 _FAR = 1e6
 """Stands for a block that is not there. It fits to nothing."""
 
@@ -138,11 +140,40 @@ def alarms(view: Overview) -> list[Alarm]:
         found.append(_first_unit(parts, count, across, unit, 0))
     chosen: list[Alarm] = []
     for alarm in sorted(found, key=lambda alarm: (-alarm.points, alarm.unit)):
-        if alarm.points < _LEAST or len(chosen) == _MOST:
+        if alarm.points < _LEAST:
             break
-        if all(abs(alarm.unit - other.unit) > max(3, across // 12) for other in chosen):
-            chosen.append(alarm)
+        for number, other in enumerate(chosen):
+            if abs(alarm.unit - other.unit) <= max(3, across // 12):
+                # The same damage. If the alarms do not agree on its place, look at both.
+                if alarm.points > other.points / 2:
+                    chosen[number] = replace(
+                        other,
+                        earliest=min(alarm.earliest, other.earliest),
+                        latest=max(alarm.latest, other.latest),
+                    )
+                break
+        else:
+            if len(chosen) < _MOST:
+                chosen.append(alarm)
     return chosen
+
+
+def alarms_for(view: Overview, shift: int) -> list[Alarm]:
+    """The few places from which on a row fits best if it is moved by just so many units."""
+    across, count = view.layout.across, len(view.values) // view.layout.kinds
+    if not shift or abs(shift) >= across or count < 2 * across + _LEAST_BLOCKS:
+        return []
+    parts = _parts(view, count)
+    in_place = _sums_of_rows(_costs(parts, count, across), across)
+    moved = _sums_of_rows(_costs(parts, count, across + shift), across)
+    gains = [cost - other for cost, other in zip(in_place, moved, strict=True)]
+    units: list[int] = []
+    for unit in sorted(range(across, count), key=gains.__getitem__, reverse=True):
+        if len(units) == _FEW:
+            break
+        if all(abs(unit - other) > across // 2 for other in units):
+            units.append(unit)
+    return [_first_unit(parts, count, across, unit, shift) for unit in units]
 
 
 def _unreadable(view: Overview) -> list[Alarm]:
@@ -154,7 +185,7 @@ def _shifted_rows(parts: list[_Part], count: int, across: int) -> Iterator[tuple
     """The units whose row fits better if it is moved, and by how much, best first."""
     in_place = _sums_of_rows(_costs(parts, count, across), across)
     best, shifts = [float("inf")] * count, [0] * count
-    for shift in _SHIFTS:
+    for shift in _shifts(across):
         if shift:
             for unit, cost in enumerate(
                 _sums_of_rows(_costs(parts, count, across + shift), across)
@@ -174,27 +205,46 @@ def _shifted_rows(parts: list[_Part], count: int, across: int) -> Iterator[tuple
             yield unit, shifts[unit]
 
 
+def _shifts(across: int) -> list[int]:
+    """In a narrow picture, a row cannot be moved by many units."""
+    return [shift for shift in _SHIFTS if abs(shift) < across]
+
+
+def _tolerance(points: float) -> float:
+    """Units are as good as the best one if they reach so many points less."""
+    return _TOLERANCE + 0.05 * points
+
+
 def _capped(cost: float) -> float:
     return cost if cost < _CAP else _CAP
+
+
+def _change(part: _Part, distance: int, units: range) -> float | None:
+    """How much brighter some units usually are than the ones so many units before them."""
+    moved = distance * part.width
+    first, last = max(units.start * part.width, moved), units.stop * part.width
+    below, above = part.top[first:last], part.bottom[max(0, first - moved) : max(0, last - moved)]
+    changes = [a - b for a, b in zip(below, above, strict=False)]
+    return median(changes) if len(changes) >= _LEAST_BLOCKS else None
 
 
 def _gains(parts: list[_Part], across: int, shift: int, sample: range, units: range) -> list[float]:
     """How much better units fit if they are moved and get the colours that suit the sample."""
     gains = [0.0] * len(units)
+    # From one row to the next, most pictures get a little brighter or darker anyway.
+    row_before = range(max(across, sample.start - across), sample.start)
     for part in parts:
+        change = _change(part, across + shift, sample)
+        usual_change = _change(part, across, row_before) or 0.0
+        if change is None:
+            continue
+        if not shift and abs(change - usual_change) < _LEAST_CHANGE * part.usual:
+            continue
         wide = part.width
         row, moved = across * wide, (across + shift) * wide
-        first, last = max(sample.start * wide, moved), sample.stop * wide
-        below, above = part.top[first:last], part.bottom[first - moved : last - moved]
-        changes = [a - b for a, b in zip(below, above, strict=False)]
-        if len(changes) < _LEAST_BLOCKS:
-            continue
-        change = median(changes)
-        if not shift and abs(change) < part.usual:
-            continue
         for index in range(max(row, moved, units.start * wide), units.stop * wide):
             value, near, other = part.top[index], index - row, index - moved
-            gain = _capped(abs(value - part.bottom[near]) / part.usual)
+            gain = _capped(abs(value - part.bottom[near] - usual_change) / part.usual)
             gain -= _capped(abs(value - part.bottom[other] - change) / part.usual)
             if shift:
                 step = part.top_steps[index]
@@ -210,7 +260,11 @@ def _first_unit(parts: list[_Part], count: int, across: int, unit: int, shift: i
     gains = _gains(parts, across, shift, range(unit, units.stop), units)
     behind = [*accumulate(reversed(gains))][::-1]
     points = max(behind)
-    good = [unit for unit, gain in zip(units, behind, strict=True) if gain >= points - _TOLERANCE]
+    good = [
+        unit
+        for unit, gain in zip(units, behind, strict=True)
+        if gain >= points - _tolerance(points)
+    ]
     first = units[behind.index(points)]
     return Alarm(points, first, good[0], good[-1], first)
 
@@ -219,7 +273,7 @@ def _first_row(parts: list[_Part], count: int, across: int) -> list[Alarm]:
     """Junk in the first row: only the units before it have the right ones below them."""
     units = range(across, min(count, 2 * across))
     best = 0.0, 0, 0, 0
-    for shift in _SHIFTS:
+    for shift in _shifts(across):
         for share in range(1, 9):
             sample = range(
                 across, min(units.stop, across + max(_LEAST_BLOCKS, across * share // 8))
@@ -227,7 +281,9 @@ def _first_row(parts: list[_Part], count: int, across: int) -> list[Alarm]:
             sums = [*accumulate(_gains(parts, across, shift, sample, units))]
             points = max(sums)
             if points > best[0]:
-                good = [unit for unit, gain in enumerate(sums, 1) if gain >= points - _TOLERANCE]
+                good = [
+                    unit for unit, gain in enumerate(sums, 1) if gain >= points - _tolerance(points)
+                ]
                 best = points, sums.index(points) + 1, good[0], good[-1]
     points, unit, earliest, latest = best
     return [Alarm(points, unit, earliest, latest, across)] if points else []

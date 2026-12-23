@@ -48,6 +48,14 @@ BAD_BUDGET = "Süre sıfırdan büyük bir sayı olmalı."
 NOT_POSITIVE = "Dosya, piksel ve işlem sayısı en az 1 olmalı."
 SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
+NOT_PROVEN = (
+    "Bölümler ve blok sayısı tutuyor. JPEG'de sağlama toplamı olmadığı için resmin kendisi "
+    "kanıtlanamaz; renk ve kayma izlerine 'needfix repair' bakar."
+)
+NOTHING_FOUND = (
+    "Onarılacak bir şey bulunamadı, dosya sağlam görünüyor. JPEG'de sağlama toplamı olmadığı "
+    "için bu kanıtlanamaz."
+)
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
 UNSOLVED_TITLE = "Çözülemeyen yerler:"
 NOT_NOW = "Arama sürerken bu yapılamaz."
@@ -220,6 +228,10 @@ def cannot_repair(file_type: FileType) -> str:
     return f"{file_type.name} dosyaları henüz onarılamıyor."
 
 
+def no_screen(file_type: FileType) -> str:
+    return f"Onarım ekranı {file_type.name} için henüz yok. Bunun yerine: needfix repair DOSYA"
+
+
 def cannot_read(path: Path, error: OSError) -> str:
     return f"Dosya okunamadı: {path} ({_reason(error)})"
 
@@ -298,12 +310,20 @@ def repair_bench(
     insertions: int,
     falsely_verified: int,
     seconds: Sequence[float],
+    jpeg: tuple[int, int, float] | None = None,
 ) -> str:
+    """`jpeg` holds how many JPEG pictures are nearly right, how many there are, and the mean
+    share that is right."""
     title = f"Birebir geri gelen dosyalar ({insertions} çöp ve bozuk başlık)"
     return "\n".join(
         [
             *_table(title, exact),
             "",
+            *(
+                [f"Resmin %95'i doğru : {jpeg[0]}/{jpeg[1]} JPEG, ortalama %{100 * jpeg[2]:.0f}"]
+                if jpeg
+                else []
+            ),
             f"Yanlış doğrulanan : {falsely_verified}",
             f"Süre              : ortanca {median(seconds):.1f} sn, en uzun {max(seconds):.1f} sn",
         ]
@@ -356,6 +376,8 @@ def repair_left_out(offset: int, size: int) -> str:
 
 
 def repair_outcome(outcome: Outcome, passed: int, total: int) -> str:
+    if outcome is Outcome.PARTIAL and not total:
+        return "Sonuç   : KISMİ, resmin bir bölümü kaymış, rengi değişmiş ya da bozuk olabilir"
     return "Sonuç   : " + _OUTCOMES[outcome].format(passed=passed, total=total)
 
 

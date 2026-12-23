@@ -6,7 +6,7 @@ import time
 import pytest
 from images import png, png_of_kind
 
-from needfix.crc import remove
+from needfix.deletions import remove
 from needfix.formats import analyze
 from needfix.formats.base import Outcome
 from needfix.formats.png_many import Task

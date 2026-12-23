@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from needfix import messages
-from needfix.crc import Deletions, remove
+from needfix.deletions import Deletions, joined, remove, with_removed
 from needfix.edits import Edit, EditKind, Evidence
 from needfix.errors import NeedFixError
 from needfix.formats.base import Outcome, RepairResult
@@ -183,28 +183,8 @@ def _pairs(cuts: Iterable[Cut]) -> Deletions:
     return tuple((cut.offset, cut.length) for cut in cuts)
 
 
-def _with_removed(offset: int, deletions: Deletions) -> int:
-    """Where a byte was before the deletions, which are in order."""
-    for start, length in deletions:
-        if start <= offset:
-            offset += length
-    return offset
-
-
 def _new_piece(before: Deletions, after: Deletions) -> tuple[int, int]:
     return next((piece for piece in after if piece not in before), after[-1])
-
-
-def _joined(deletions: Deletions, offset: int, length: int) -> Deletions:
-    """The deletions with one more, all counted from the start of the same data."""
-    result: list[tuple[int, int]] = []
-    for start, size in sorted((*deletions, (offset, length))):
-        if result and start <= sum(result[-1]):
-            first = result[-1][0]
-            result[-1] = first, max(sum(result[-1]), start + size) - first
-        else:
-            result.append((start, size))
-    return tuple(result)
 
 
 def _rows_in_file(data: bytes, header: Header, places: Sequence[int]) -> list[int]:
@@ -281,7 +261,7 @@ class Session:
                 if _new_piece(state.task.deletions, choice.deletions) == (start, length):
                     self._accept(state, choice, By.PERSON)
                     return
-            deletions = _joined(state.task.deletions, start, length)
+            deletions = joined(state.task.deletions, start, length)
             if deletions == state.task.deletions:
                 raise BadActionError(messages.ALREADY_CUT)
             known = dict(zip(state.task.deletions, state.task.twins, strict=True))
@@ -420,7 +400,7 @@ class Session:
                 start, size = extra[0] - state.base, len(puzzle.problem.body)
                 if extra[1] < 1 or start < 0 or start + extra[1] > size:
                     raise BadActionError(messages.OUTSIDE_OF_THE_CHUNK)
-                deletions = _joined(deletions, start, extra[1])
+                deletions = joined(deletions, start, extra[1])
             body = remove(puzzle.problem.body, deletions)
             content = puzzle.problem.front + body + puzzle.behind
         top = max(0, min(top, header.height - 1))
@@ -480,7 +460,7 @@ class Session:
             ]
         pairs = _pairs(fixed)
         cuts = [replace(cut, final=True) for cut in fixed]
-        cuts += [Cut(_with_removed(e.offset, pairs), e.length, By.ENGINE, True) for e in edits]
+        cuts += [Cut(with_removed(e.offset, pairs), e.length, By.ENGINE, True) for e in edits]
         cuts.sort(key=lambda cut: cut.offset)
         if result is None or header is None or header.interlaced:
             return cuts
@@ -629,7 +609,7 @@ class Session:
     @staticmethod
     def _place(state: _State, window: tuple[int, int]) -> int:
         """The alarm that led to the window, counted from the start of the chunk."""
-        return _with_removed(max(window[0], window[1] - 150), state.task.deletions)
+        return with_removed(max(window[0], window[1] - 150), state.task.deletions)
 
     def _helpers_for(self, problem: ManyPieces) -> _Helpers:
         if self._helpers is None or self._helpers.problem is not problem:
@@ -657,7 +637,7 @@ class Session:
         if puzzle is None:
             phase = Phase.OPENS if result.outcome is Outcome.OPENS else Phase.STUCK
             return _State(phase, state.fixed, result)
-        base = _with_removed(puzzle.offset, pairs)
+        base = with_removed(puzzle.offset, pairs)
         return _State(Phase.WORKING, state.fixed, result, puzzle, base)
 
     def _finished(self, state: _State, results: Sequence[Deletions]) -> _State | None:

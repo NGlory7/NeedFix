@@ -14,8 +14,7 @@ from functools import cache
 from itertools import accumulate
 from operator import add, xor
 
-type Deletions = tuple[tuple[int, int], ...]
-"""Offset and length of each stretch to delete, in ascending order."""
+from needfix.deletions import Deletions
 
 type Window = tuple[int, int]
 """The first and the last allowed offset."""
@@ -57,17 +56,6 @@ def accidental_fits(size: int, surplus: int, pieces: int) -> float:
     """How many wrong solutions to expect that have the right CRC nevertheless."""
     ways = (1.0, size + 1.0, size * size / 2 * max(1, surplus - 1))
     return ways[min(pieces, 2)] / 2**32
-
-
-def remove(data: bytes, deletions: Deletions) -> bytes:
-    """Return the data without the given stretches."""
-    parts = []
-    position = 0
-    for offset, length in deletions:
-        parts.append(data[position:offset])
-        position = offset + length
-    parts.append(data[position:])
-    return b"".join(parts)
 
 
 def combine(deletions: Deletions, more: Deletions) -> Deletions:

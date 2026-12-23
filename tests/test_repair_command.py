@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from images import chunk, jpeg, png
+from images import chunk, gif, png
 
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, corrupt
@@ -137,9 +137,9 @@ def test_report_and_output_must_differ(source, tmp_path):
 
 def test_unsupported_type(tmp_path, capsys):
     source = tmp_path / "a"
-    source.write_bytes(jpeg())
+    source.write_bytes(gif())
     assert main(["repair", str(source)]) == 2
-    assert "JPEG" in capsys.readouterr().err and files(tmp_path) == ["a"]
+    assert "GIF" in capsys.readouterr().err and files(tmp_path) == ["a"]
 
 
 def test_type_can_be_forced(source, tmp_path):

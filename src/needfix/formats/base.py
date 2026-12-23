@@ -38,6 +38,11 @@ class Structure:
     complete: bool
     checked: bool = True
 
+    @property
+    def healthy(self) -> bool:
+        """Whether everything is there and nothing seems to be damaged."""
+        return self.complete and all(region.healthy for region in self.regions)
+
 
 class Outcome(StrEnum):
     """How well a repair went."""
@@ -61,3 +66,5 @@ class RepairResult:
     unsolved: tuple[Region, ...]
     checks_passed: int
     checks_total: int
+    checked: bool = True
+    """Whether this program could look into all parts of the file."""
