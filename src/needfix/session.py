@@ -19,7 +19,7 @@ from enum import StrEnum
 from needfix import messages
 from needfix.crc import Deletions, remove
 from needfix.edits import Edit, EditKind, Evidence
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 from needfix.formats.base import Outcome, RepairResult
 from needfix.formats.png import analyze
 from needfix.formats.png_many import TWIN_REACH, TWO_PIECES, ManyPieces, Task

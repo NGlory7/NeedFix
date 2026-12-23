@@ -10,7 +10,8 @@ from enum import StrEnum
 
 from needfix import messages
 from needfix.edits import Edit, EditKind, Evidence
-from needfix.files import MAX_INPUT_BYTES, NeedFixError
+from needfix.errors import NeedFixError
+from needfix.files import MAX_INPUT_BYTES
 
 HEADER_BYTES = 10
 

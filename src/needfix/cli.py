@@ -14,7 +14,8 @@ from pathlib import Path
 from needfix import __version__, messages
 from needfix.bench import iter_cases, run_bench, run_repair_bench
 from needfix.corrupt import CorruptionOptions, corrupt
-from needfix.files import NeedFixError, check_output, read_input, write_output
+from needfix.errors import NeedFixError
+from needfix.files import check_output, read_input, write_output
 from needfix.formats import REPAIRABLE, Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json

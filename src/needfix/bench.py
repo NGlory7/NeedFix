@@ -12,7 +12,8 @@ from PIL import Image
 
 from needfix import messages
 from needfix.corrupt import CorruptionOptions, CorruptionResult, JunkStyle, corrupt
-from needfix.files import NeedFixError, read_input
+from needfix.errors import NeedFixError
+from needfix.files import read_input
 from needfix.formats import REPAIRABLE, Outcome, repair
 from needfix.formats.png import SIGNATURE
 from needfix.identify import FileType, identify

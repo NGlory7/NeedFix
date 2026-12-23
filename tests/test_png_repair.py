@@ -13,7 +13,7 @@ from PIL import Image
 
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.edits import Evidence, apply_edits
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 from needfix.formats import analyze, png_repair
 from needfix.formats import repair as repair_any
 from needfix.formats.base import Outcome

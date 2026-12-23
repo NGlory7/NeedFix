@@ -10,7 +10,7 @@ import zlib
 from PIL import Image
 
 from needfix import messages
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 from needfix.formats.png import SIGNATURE
 from needfix.formats.png_picture import Layout, unfilter
 from needfix.formats.png_stream import Header

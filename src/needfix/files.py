@@ -5,12 +5,9 @@ import os
 from pathlib import Path
 
 from needfix import messages
+from needfix.errors import NeedFixError
 
 MAX_INPUT_BYTES = 50 * 1024 * 1024
-
-
-class NeedFixError(Exception):
-    """A problem whose message is shown to the user as is."""
 
 
 def read_input(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> bytes:

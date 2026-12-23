@@ -9,7 +9,7 @@ from images import png
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, JunkStyle, corrupt
 from needfix.edits import apply_edits
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 
 
 @given(st.binary(min_size=20, max_size=3000), st.integers(0, 2**32), st.booleans())

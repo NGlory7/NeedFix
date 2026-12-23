@@ -1,6 +1,7 @@
 import pytest
 
-from needfix.files import NeedFixError, read_input, write_output
+from needfix.errors import NeedFixError
+from needfix.files import read_input, write_output
 
 
 def missing_file(folder):

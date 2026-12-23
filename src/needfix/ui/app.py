@@ -18,7 +18,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 from needfix import messages
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 from needfix.formats import Outcome
 from needfix.session import Session, StaleError
 

@@ -15,7 +15,7 @@ from PIL import Image
 from needfix import messages
 from needfix.crc import Deletions, remove
 from needfix.edits import Edit, EditKind, Evidence, apply_edits, rewrite
-from needfix.files import NeedFixError
+from needfix.errors import NeedFixError
 from needfix.formats.base import Outcome, Region, RepairResult
 from needfix.formats.png import SIGNATURE, analyze
 from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames, may_hold_chunk
