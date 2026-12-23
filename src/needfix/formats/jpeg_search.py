@@ -154,7 +154,7 @@ def accepted(finding: Finding, suspicious: bool) -> bool:
     )
 
 
-def _scales(view: Overview) -> Scales:
+def usual_differences(view: Overview) -> Scales:
     layout = view.layout
     kinds, count = layout.kinds, max(layout.component) + 1
     values: list[list[int]] = [[] for _ in range(count)]
@@ -205,13 +205,13 @@ def beside(view: Overview, spot: Spot, forward: bool) -> Spot | None:
     return _spot(view, spot.scales, alarm)
 
 
-def spot_at(view: Overview, place: int) -> Spot | None:
+def spot_at(view: Overview, place: int, scales: Scales) -> Spot | None:
     """The spot around a byte of the scan."""
     unit = max(0, bisect_right(view.positions, 8 * place) - 1) // view.layout.kinds
     if unit >= view.layout.units or not view.values:
         return None
     # The row below has to be seen as well.
-    return _spot(view, _scales(view), Alarm(0.0, unit, unit, unit, unit + _AROUND))
+    return _spot(view, scales, Alarm(0.0, unit, unit, unit, unit + _AROUND))
 
 
 def spots(view: Overview, shift: int | None = None) -> list[Spot]:
@@ -221,7 +221,7 @@ def spots(view: Overview, shift: int | None = None) -> list[Spot]:
     suspect a place.
     """
     found = alarms(view) if shift is None else alarms_for(view, shift)
-    scales = _scales(view) if found else None
+    scales = usual_differences(view) if found else None
     return [_spot(view, scales, alarm) for alarm in found if scales]
 
 

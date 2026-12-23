@@ -139,10 +139,18 @@ Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın
 
 ### JPEG
 
-- Bölüm uzunlukları ve tablolar denetlenir, başlık sabitleri onarılır.
-- Tarama verisi için hatanın yerini ve çözülen blok sayısını bildiren bir Huffman çözücü yazılır. Yerleşik kütüphaneler hatanın yerini vermediği için bu gerekli.
-- Silme, çözme daha ileri gidiyorsa ve toplam blok sayısı görsel boyutuyla tutuyorsa kabul edilir.
-- Otomatik onarım baseline JPEG içindir. Progressive JPEG'de başlık onarılır, tarama verisi ekrana bırakılır.
+JPEG verisi bir çöpten sonra kendiliğinden yeniden hizalanır. Geriye birkaç blok kaymış ve rengi değişmiş bir resim kalır. Bu yüzden çöpler tek tek, birbirinden bağımsız aranır.
+
+1. **Başlık:** İki sağlam bölüm arasında kalan bozuk yer bir bütün olarak ele alınır. Hangi silmeden sonra kurallara uyan bölümler olarak okunabildiği aranır; kuralların açık bıraktığını taramayı okumayı denemek belirler. Resim için gerekmeyen ve onarılamayan bölüm silinir ve bildirilir.
+2. **Blok çözücü:** Küçük bir Huffman çözücü her bloğun yerini ve ortalama rengini bulur. Yerleşik kütüphaneler hatanın yerini vermediği için bu gerekli. Resmin kaç blok olması gerektiği bilindiğinden, fazla veya eksik blok sayısı da bilinir.
+3. **Hasarın yeri:** Bir satır, üstteki satıra birkaç blok kaydırılınca ya da rengi sabit bir miktar değiştirilince belirgin biçimde daha iyi uyuyorsa orada çöp vardır.
+4. **Karar:** O yerdeki binlerce silme blokların ortalama renkleriyle elenir. Kalan en iyi iki yüz silmenin resmi tek bir yapay JPEG'e dizilip Pillow ile açılır ve kararı pikseller verir. Doğru silme, çevresindeki kırık blokları da azaltır.
+5. **Sonraki turlar:** Şüpheli yerlerin iki yanına, daha uzun çöplere, eski silmelerin daha iyi yerlerine ve kalan tek kaymayı düzelten yere bakılır. En sonda her silme, en az bloğu bozduğu yere taşınır.
+6. **Sağlam görünen dosya:** Blok sayısı tutan bir dosyada çok daha kesin kanıt istenir ve sonuçta sayı yine tutmazsa dosya olduğu gibi bırakılır. Emin olunamayan yerler yalnızca bildirilir.
+
+Kapsam: düz (baseline, SOF0/SOF1), 8 bit, tek taramalı JPEG; yeniden başlatma işaretleri desteklenir. Kademeli JPEG'de yalnızca başlık onarılır, taramaya dokunulmaz ve bu söylenir.
+
+AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG resmi yanlışken de "açılır".
 
 ### GIF ve BMP
 
@@ -233,7 +241,10 @@ Girdi güvenilmeyen dosyadır.
 | PNG, aynı IDAT'ta 2 ekleme, birebir geri gelme | ≥ %99 |
 | PNG, aynı IDAT'ta 3 ekleme, birebir geri gelme | ≥ %60 |
 | PNG, 10 dağınık ekleme, birebir geri gelme | Hedef yok; ölçülen 0/30 |
-| Baseline JPEG, 10 dağınık ekleme, AÇILIYOR | ≥ %60 |
+| Sağlam JPEG'in değiştirilmesi | 0 (en az 200 dosyada) |
+| Düz JPEG, 1 dağınık ekleme, resmin en az %95'i doğru | ≥ %90 |
+| Düz JPEG, 3 dağınık ekleme, resmin en az %95'i doğru | ≥ %75 |
+| Düz JPEG, 10 dağınık ekleme, resmin en az %95'i doğru | ≥ %50 |
 
 **Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit; böylece sonuçlar tekrar üretilebilir. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür.
 
@@ -254,8 +265,9 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 4a | PNG'nin kesin onarımı, `repair`, ilk `bench` sonucu | v0.5.0 |
 | 4b | PNG'de resme bakarak çok sayıda çöpü ayıklama | v0.6.0 |
 | 7 | Hızlı arama ve ekran, `ui` (kullanıcının kararıyla öne alındı) | v0.7.0 |
-| 5 | JPEG onarımı | v0.8.0 |
-| 6 | GIF ve BMP onarımı | v0.9.0 |
+| 5a | JPEG'in otomatik onarımı | v0.8.0 |
+| 5b | JPEG'in onarım ekranı | v0.9.0 |
+| 6 | GIF ve BMP onarımı | v0.10.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler

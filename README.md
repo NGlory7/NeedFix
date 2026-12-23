@@ -6,8 +6,8 @@ NeedFix takes an image file whose bytes have been mixed with junk, works out
 what kind of file it is, finds the damage and repairs it. The idea comes from a CTF
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
-**Status:** early development. NeedFix repairs PNG files with a damaged header and junk
-inside. It finds little junk alone. When there is much, it asks you which deletion is right.
+**Status:** early development. NeedFix repairs PNG and JPEG files with a damaged header and
+junk inside. In PNG files with much junk, it asks you which deletion is right.
 
 ![The repair screen: a half unpacked picture, deletions to choose from, and the bytes](docs/images/ekran.jpg)
 
@@ -29,8 +29,9 @@ inside. It finds little junk alone. When there is much, it asks you which deleti
 | 0.5 | `repair`: PNG files with little junk, proven by checksums |
 | 0.6 | PNG files with much junk, guided by the picture |
 | 0.7 | `ui`: a screen that asks about uncertain places; a faster search |
-| 0.8 | JPEG repair |
-| 0.9 | GIF and BMP repair |
+| 0.8 | JPEG repair, guided by the picture |
+| 0.9 | The repair screen for JPEG files |
+| 0.10 | GIF and BMP repair |
 
 ## Install
 
@@ -59,7 +60,7 @@ It says that the signature is complete once 3 junk bytes are skipped, and lists
 the structures found in the rest of the file. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
 
-`needfix repair FILE` repairs a PNG file and writes the result to a new file:
+`needfix repair FILE` repairs a PNG or JPEG file and writes the result to a new file:
 
 ```
 > needfix repair bozuk
@@ -76,8 +77,8 @@ result (`Sonuç`) is one of these:
 | Result | Meaning | Exit code |
 |---|---|---|
 | DOĞRULANDI (verified) | Every checksum is right and the picture opens | 0 |
-| AÇILIYOR (opens) | The picture opens, but something could not be proven, such as a chunk that was left out | 0 |
-| KISMİ (partial) | Only a part of the picture opens; the unsolved places are listed | 1 |
+| AÇILIYOR (opens) | The picture opens, but something could not be proven, such as a chunk that was left out. JPEG files never get more than this | 0 |
+| KISMİ (partial) | Only a part of the picture opens or is in its place; the unsolved places are listed | 1 |
 | BAŞARISIZ (failed) | Nothing of the picture opens; no file is written | 3 |
 
 A long deletion next to a chunk may take the remains of another damaged chunk with it,
@@ -88,6 +89,8 @@ Data behind the end of the picture is not copied, but its place and size are rep
 because it may be hidden there on purpose. `--report R.json` writes every single edit
 as JSON, `--budget 120` allows a longer search than 60 seconds, and `--jobs 4` limits
 the number of processes.
+
+### PNG files
 
 Up to two pieces of junk in a chunk are found with its checksum alone. For more, NeedFix
 unpacks the picture step by step: behind junk the rows turn into noise, so it looks for
@@ -105,9 +108,39 @@ Known limits:
 - Junk inside the length, the name or the checksum of a chunk, together with more pieces in
   the same chunk, may be impossible to solve even by hand.
 
+### JPEG files
+
+A JPEG file has no checksum, so nothing proves a repair, and a damaged one mostly opens, too:
+behind a piece of junk the picture goes on, but it has moved and its colours are off. NeedFix
+uses exactly that. It looks for rows that fit better to the row above when they are moved or
+recoloured, tries the deletions around that place, and takes the one whose picture fits best.
+
+```
+> needfix repair bozuk
+Tür     : JPEG (imza 9/10, 1 bayt değişmiş veya eksik)
+Silinen : 5 yerde 76 bayt (kesin 1, olası 4)
+Değişen : 1 yerde 1 bayt
+Sonuç   : AÇILIYOR, ama her şeyi kanıtlayan bir sağlama toplamı yok
+Çıktı   : bozuk.fixed.jpg
+```
+
+`AÇILIYOR` means that the file has exactly the blocks that its picture needs. If blocks are
+missing or left over, the result is `KISMİ`, even though the file opens. If a file looks
+healthy, nothing is deleted without very clear signs, and doubtful places are only listed.
+
+Known limits:
+
+- The repaired picture may differ in a few small blocks around every piece of junk. A file
+  comes back byte for byte only now and then.
+- Junk that neither moves the picture nor changes its colours visibly is not found.
+- Junk in the first row, in plain areas and at the start of a row is hard to notice.
+- Progressive JPEG files get their header repaired, but their picture is left as it is.
+  NeedFix says so.
+- Several pieces of junk inside one of the tables in the header cannot be solved.
+
 ### The repair screen
 
-`needfix ui FILE` opens the repair in the browser. NeedFix first tries alone, for up to 20
+`needfix ui FILE` opens the repair of a PNG file in the browser. NeedFix first tries alone, for up to 20
 seconds (`--budget`). For every piece of junk that is left it shows the row where the
 picture breaks, offers a few deletions together with their results, and asks:
 
@@ -125,8 +158,8 @@ elsewhere, and does not answer without the secret key in its address. The input 
 as it is; the result is written to `<name>.fixed.png` when you save it. Ctrl+C in the
 terminal closes the screen.
 
-`needfix scan FILE` shows which chunks of a PNG file are damaged and, where the
-file reveals it, how many bytes too many they hold:
+`needfix scan FILE` shows which chunks of a PNG file or segments of a JPEG file are damaged
+and, where the file reveals it, how many bytes too many they hold:
 
 ```
 > needfix scan bozuk
@@ -144,8 +177,8 @@ Parçalar : 1/3 sağlam
 Repeated bytes in damaged chunks are listed as hints, never as proof. Add
 `--report R.json` for JSON output and `--type png` to skip recognition. The exit
 code is 0 when everything is healthy, 1 when it is not or cannot be checked, and
-3 when the type is not recognised. JPEG, GIF and BMP are recognised, but their
-structure is not checked yet.
+3 when the type is not recognised. GIF and BMP are recognised, but their structure is not
+checked yet.
 
 Known limits:
 
@@ -153,6 +186,8 @@ Known limits:
   chunk before it is damaged too, both are shown as one and the surplus is too large.
 - Only the order of the header chunk and the checksums are verified, not the picture
   itself. A PNG with a whole `IDAT` chunk missing is still reported as healthy.
+- In a JPEG file the segments and the number of blocks are checked. Junk that only changes
+  colours is not noticed here, but `repair` looks for it.
 
 `needfix corrupt FILE --seed N` damages a healthy file on purpose. It writes
 `<name>.corrupt` without an image extension, plus a `.truth.json` file that
@@ -164,7 +199,8 @@ bytes and a damaged header, once per kind of junk) and reports how many are stil
 recognised.
 
 With `--repair` it measures the repair instead. `--count` sets the number of
-insertions and `--limit` the number of files.
+insertions and `--limit` the number of files. JPEG files are also compared by what is seen:
+how many pictures are at least 95 % right.
 
 ### Measured repair
 

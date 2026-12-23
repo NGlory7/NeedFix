@@ -174,3 +174,43 @@ def test_every_difference_between_two_blocks_can_be_read():
         assert view.healthy
         differences |= {abs(view.step(index)) for index in range(1, len(view.values))}
     assert 1000 in differences and max(differences) > 1500
+
+
+def assert_same_view(one, other):
+    assert one.values == other.values and one.positions == other.positions
+    assert one.sizes == other.sizes and one.impossible == other.impossible
+    assert one.bits_left == other.bits_left and one.starts == other.starts
+    assert one.surpluses == other.surpluses and one.data == other.data
+
+
+@pytest.mark.parametrize("options", [{}, {"restart_marker_rows": 1}, {"restart_marker_blocks": 7}])
+@pytest.mark.parametrize("seed", range(12))
+def test_a_view_can_be_changed_without_reading_everything_again(options, seed):
+    data = jpeg_photo(subsampling=seed % 3, **options)
+    found, start = segments(data)
+    layout = Layout(read_frame(found))
+    clean = unstuffed(data[start:-2], layout.frame.interval, layout.units)
+    rng = random.Random(seed)
+    scan, starts = clean.data, clean.starts
+    for _ in range(3):  # junk to delete
+        place = rng.randrange(len(scan))
+        length = rng.randint(1, 20)
+        scan = scan[:place] + rng.randbytes(length) + scan[place:]
+        starts = tuple(s + length if s > place else s for s in starts)
+    view = overview(layout, scan, starts)
+    for _ in range(6):
+        part = rng.randrange(len(view.starts))
+        end = (*view.starts[1:], len(view.data))[part]
+        if end - view.starts[part] < 60:
+            continue
+        place, length = rng.randrange(view.starts[part], end - 40), rng.randint(1, 30)
+        if rng.random() < 0.7:
+            piece, gone = b"", length
+        else:
+            piece, gone = rng.randbytes(length), 0
+        new = view.data[:place] + piece + view.data[place + gone :]
+        by = len(piece) - gone
+        moved = tuple(s + by if s > place else s for s in view.starts)
+        changed = view.changed(place, gone, piece)
+        assert_same_view(changed, overview(layout, new, moved))
+        view = changed

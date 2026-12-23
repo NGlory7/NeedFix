@@ -1,9 +1,10 @@
-"""Damage small PNG files at random and check that a wrong repair is never called verified.
+"""Damage small files at random and check that a wrong repair is never called verified.
 
-    python tools/fuzz_repair.py --cases 20000 --jobs 12 --seed 1
+    python tools/fuzz_repair.py --type jpeg --cases 20000 --jobs 12 --seed 1
 
-Prints how the repairs ended. Every wrong result that was called verified, and every
-crash, is described so that it can be repeated, and makes the exit code 1.
+Prints how the repairs ended. Every wrong result that was called verified, every crash and
+every repair that took far too long is described so that it can be repeated, and makes the
+exit code 1. A JPEG file must never be called verified.
 """
 
 import argparse
@@ -18,11 +19,16 @@ from concurrent.futures import ProcessPoolExecutor
 
 from PIL import Image
 
+from needfix.edits import apply_edits
+from needfix.errors import NeedFixError
 from needfix.formats import repair
 from needfix.formats.base import Outcome
+from needfix.formats.jpeg import segments
 from needfix.identify import FileType
 
 MODES = ("L", "RGB", "RGBA", "LA", "P", "1")
+JPEG_MODES = ("L", "RGB", "RGB", "RGB", "CMYK")
+_LATE = 8.0  # seconds more than the budget; the computer may be busy
 NAMES = (b"IHDR", b"IDAT", b"IEND", b"tEXt", b"PLTE", b"gAMA", b"iTXt")
 
 
@@ -59,7 +65,30 @@ def picture(rng: random.Random) -> bytes:
     return b"".join(parts)
 
 
+def jpeg_picture(rng: random.Random) -> bytes:
+    """The same in one of the many ways to write a JPEG file."""
+    size = rng.randint(1, 130), rng.randint(1, 90)
+    ramp = Image.linear_gradient("L").rotate(90 * rng.randrange(4)).resize(size)
+    noise = Image.frombytes("L", size, rng.randbytes(size[0] * size[1]))
+    blue = Image.blend(ramp, noise, rng.choice((0.0, 0.1, 1.0)))
+    options: dict[str, object] = {"quality": rng.choice((5, 40, 75, 90, 100))}
+    options["subsampling"] = rng.randrange(3)
+    options["optimize"] = rng.random() < 0.3
+    options["progressive"] = rng.random() < 0.1
+    if rng.random() < 0.2:
+        options["restart_marker_blocks"] = rng.randint(1, 30)
+    if rng.random() < 0.2:
+        options["comment"] = rng.randbytes(rng.randint(0, 60))
+    buffer = io.BytesIO()
+    image = Image.merge("RGB", (ramp, noise if rng.random() < 0.2 else ramp, blue))
+    image.convert(rng.choice(JPEG_MODES)).save(buffer, "JPEG", **options)
+    return buffer.getvalue()
+
+
 def borders(data: bytes) -> list[int]:
+    if data.startswith(b"\xff\xd8"):
+        found, start = segments(data)
+        return [0, 2, *(segment.end for segment in found), start, len(data)]
     places, position = [0, 8], 8
     while position < len(data):
         position += struct.unpack_from(">I", data, position)[0] + 12
@@ -95,16 +124,28 @@ def pixels(data: bytes) -> tuple[tuple[int, int], str, bytes]:
         return image.size, image.mode, image.convert("RGBA").tobytes()
 
 
-def one_case(seed: int, budget: float) -> tuple[str, str]:
+def one_case(file_type: FileType, seed: int, budget: float) -> tuple[str, str]:
     rng = random.Random(seed)
-    original = picture(rng)
+    is_png = file_type is FileType.PNG
+    original = picture(rng) if is_png else jpeg_picture(rng)
     damaged, log = damage(original, rng)
+    begin = time.monotonic()
     try:
-        result = repair(FileType.PNG, damaged, time.monotonic() + budget)
+        result = repair(file_type, damaged, begin + budget)
+    except NeedFixError:
+        return "refused", ""  # damage can make a picture far too large
     except Exception as error:  # any crash is what we are looking for
         return "crash", f"seed {seed}: {type(error).__name__}: {error}; {', '.join(log)}"
+    if time.monotonic() - begin > budget + _LATE:
+        return "LATE", f"seed {seed}: {time.monotonic() - begin:.0f} s; {', '.join(log)}"
     if result is None:
         return "unsupported", ""
+    if apply_edits(damaged, result.edits) != result.data:
+        return "WRONG", f"seed {seed}: the edits do not lead to the result; {', '.join(log)}"
+    if not is_png:
+        if result.outcome is Outcome.VERIFIED:
+            return "WRONG", f"seed {seed}: {', '.join(log)}"
+        return str(result.outcome), ""
     if result.outcome is Outcome.VERIFIED and result.data != original:
         # Inserted bytes can always be removed again. Other damage may leave nothing of a
         # chunk that says who wrote the file, but the picture must be the same.
@@ -115,14 +156,15 @@ def one_case(seed: int, budget: float) -> tuple[str, str]:
     return str(result.outcome), ""
 
 
-def cases(seeds: range, budget: float) -> list[tuple[str, str]]:
-    return [one_case(seed, budget) for seed in seeds]
+def cases(file_type: FileType, seeds: range, budget: float) -> list[tuple[str, str]]:
+    return [one_case(file_type, seed, budget) for seed in seeds]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
+    parser.add_argument("--type", choices=("png", "jpeg"), default="png")
     parser.add_argument("--cases", type=int, default=2000)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1, help="number of the first case")
@@ -134,13 +176,14 @@ def main() -> int:
             range(first, min(first + 50, args.seed + args.cases))
             for first in range(args.seed, args.seed + args.cases, 50)
         ]
-        for results in pool.map(cases, parts, [args.budget] * len(parts)):
+        types = [FileType(args.type)] * len(parts)
+        for results in pool.map(cases, types, parts, [args.budget] * len(parts)):
             for outcome, detail in results:
                 counts[outcome] += 1
                 if detail:
                     print(outcome, detail, flush=True)
     print(dict(counts))
-    return 1 if counts["WRONG"] or counts["crash"] else 0
+    return 1 if counts["WRONG"] or counts["crash"] or counts["LATE"] else 0
 
 
 if __name__ == "__main__":

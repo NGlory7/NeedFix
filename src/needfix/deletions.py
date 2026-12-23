@@ -23,6 +23,11 @@ def with_removed(offset: int, deletions: Deletions) -> int:
     return offset
 
 
+def place_after(offset: int, deletions: Deletions) -> int:
+    """Where a byte is after the deletions, or what follows if it is deleted itself."""
+    return offset - sum(min(length, max(0, offset - start)) for start, length in deletions)
+
+
 def joined(deletions: Deletions, offset: int, length: int) -> Deletions:
     """The deletions with one more, all counted from the start of the same data."""
     result: list[tuple[int, int]] = []

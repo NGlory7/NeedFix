@@ -149,3 +149,20 @@ def test_healthy_file_is_said_to_be_unproven(tmp_path, capsys):
     assert main(["repair", str(path), "--jobs", "2"]) == 0
     assert "kanıtlanamaz" in capsys.readouterr().out
     assert [file.name for file in tmp_path.iterdir()] == ["a"]
+
+
+def test_only_a_damaged_header_makes_a_healthy_looking_scan_suspicious():
+    """The shifts of several pieces may add up to nothing. Then only colours tell of them."""
+    original = jpeg_photo(480, 360)
+    start = segments(original)[1]
+    for seed in range(400):
+        rng = random.Random(seed)
+        damaged = original
+        for place in (19000, 15000, 11000, 7000, 3000):
+            damaged = damaged[: start + place] + rng.randbytes(6) + damaged[start + place :]
+        if rate(damaged) is Outcome.OPENS and right_share(original, damaged) < 0.6:
+            break
+    else:
+        raise AssertionError("no such damage")
+    result = repaired(b"\xff\xd9" + damaged[2:])
+    assert right_share(original, result.data) > 0.9

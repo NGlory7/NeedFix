@@ -7,7 +7,7 @@ step again on their own, but then they stand a few places too far on.
 
 import re
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -326,6 +326,57 @@ class Overview:
             found[component[i % kinds]] = self.values[i]
         return tuple(found.get(number, 0) for number in range(max(component) + 1))
 
+    def block_at(self, position: int, kind: int) -> int | None:
+        """The block of a kind that starts at a bit, if there is one."""
+        index = bisect_left(self.positions, position)
+        there = index < len(self.positions) and self.positions[index] == position
+        return index if there and index % self.layout.kinds == kind else None
+
+    def changed(self, offset: int, gone: int, piece: bytes = b"") -> "Overview":
+        """The view after some bytes were deleted and others were put in their place.
+
+        Only the blocks around that place are read again.
+        """
+        by = len(piece) - gone
+        data = self.data[:offset] + piece + self.data[offset + gone :]
+        starts = tuple(max(offset, s + by) if s > offset else s for s in self.starts)
+        if len(starts) > 1:
+            return self._with_changed_part(data, starts, bisect_right(self.starts, offset) - 1, by)
+        units, kinds = self.layout.units, self.layout.kinds
+        reader = _Reader(self.layout, 0)
+        if not self.values or len(self.values) >= reader.most(units):
+            return overview(self.layout, data)
+        first = max(0, bisect_right(self.positions, 8 * offset) - 1)
+        # A block that could not be read may have come to grief only at the changed place.
+        near = bisect_left(self.positions, 8 * (offset - LONGEST_BLOCK))
+        bad = bisect_left(self.impossible, near)
+        if bad < len(self.impossible):
+            first = min(first, self.impossible[bad])
+        reader.copy(self, 0, first)
+        reader.position = self.positions[first]
+        behind = 8 * (offset + len(piece))
+        joins = reader.read(data, len(data), units, self, 8 * by, behind)
+        # How the last blocks are read depends on their number.
+        last = len(self.values) - 4 * kinds
+        if joins is not None and joins < last:
+            reader.copy(self, joins, last, 8 * by)
+            if len(reader.values) >= reader.most(units):
+                return overview(self.layout, data)
+        reader.read(data, len(data), units)
+        return reader.overview(data)
+
+    def _with_changed_part(
+        self, data: bytes, starts: tuple[int, ...], number: int, by: int
+    ) -> "Overview":
+        size = self.layout.part * self.layout.kinds
+        reader = _Reader(self.layout, 0)
+        reader.copy(self, 0, number * size)
+        surpluses = list(self.surpluses)
+        surpluses[number] = reader.add(_part_of(self.layout, data, starts, number))
+        reader.colours = [0] * len(reader.colours)
+        reader.copy(self, min(len(self.values), (number + 1) * size), len(self.values), 8 * by)
+        return reader.overview(data, starts, tuple(surpluses))
+
     def end_of(self, index: int) -> int:
         """The bit behind a block."""
         size: float = 2.0 ** self.sizes[index]
@@ -357,41 +408,71 @@ def overview(layout: Layout, data: bytes, starts: Sequence[int] = (0,)) -> Overv
     With restart markers, `starts` are the places where the parts between them begin.
     """
     if len(starts) == 1:
-        blocks = _Reader(layout, data, 0, len(data), layout.units)
-        surplus = len(blocks.values) / layout.kinds - layout.units
-        return blocks.overview(data, (0,), (surplus,))
-    whole = _Reader(layout, data, 0, 0, 0)
-    surpluses = []
-    for number, (begin, end) in enumerate(zip(starts, (*starts[1:], len(data)), strict=True)):
-        units = min(layout.part, layout.units - number * layout.part)
-        part = _Reader(layout, data, begin, end, units)
-        surplus = len(part.values) / layout.kinds - units
-        if not surplus and not 0 <= part.bits_left < 8:
-            surplus = 1 / layout.kinds  # something is left, although it cannot be read
-        surpluses.append(surplus)
-        whole.add(part, units * layout.kinds)
-    return whole.overview(data, tuple(starts), tuple(surpluses))
+        blocks = _Reader(layout, 0)
+        blocks.read(data, len(data), layout.units)
+        return blocks.overview(data)
+    parts = _Reader(layout, 0)
+    surpluses = [parts.add(_part_of(layout, data, starts, number)) for number in range(len(starts))]
+    return parts.overview(data, tuple(starts), tuple(surpluses))
+
+
+def _part_of(layout: Layout, data: bytes, starts: Sequence[int], number: int) -> "_Reader":
+    """Read what is between two restart markers. It gets exactly as many units as it needs."""
+    end = starts[number + 1] if number + 1 < len(starts) else len(data)
+    units = min(layout.part, layout.units - number * layout.part)
+    part = _Reader(layout, 8 * starts[number])
+    part.read(data, end, units)
+    part.surplus = len(part.values) / layout.kinds - units
+    if not part.surplus and not 0 <= 8 * end - part.position < 8:
+        part.surplus = 1 / layout.kinds  # something is left, although it cannot be read
+    part.fill_up(units * layout.kinds)
+    return part
 
 
 class _Reader:
-    """Reads one block after the other, from one byte to another."""
+    """Reads one block after the other."""
 
-    def __init__(self, layout: Layout, data: bytes, start: int, stop: int, units: int) -> None:
+    def __init__(self, layout: Layout, position: int) -> None:
         self._layout = layout
         self.positions, self.values, self.sizes = array("q"), array("i"), array("f")
         self.impossible: list[int] = []
-        colours = [0] * (max(layout.component) + 1)
-        position, bits = 8 * start, 8 * stop
-        kind = begin = 0
-        end = -1
-        expected = units * layout.kinds
-        most = expected + expected // 2 + 1000 * layout.kinds if units else 0
+        self.colours = [0] * (max(layout.component) + 1)
+        self.position = position
+        self.surplus = 0.0
+
+    def most(self, units: int) -> int:
+        """So many blocks are read at most if there should be so many units."""
+        return (units + units // 2 + 1000) * self._layout.kinds
+
+    def read(
+        self,
+        data: bytes,
+        stop: int,
+        units: int,
+        known: Overview | None = None,
+        moved: int = 0,
+        behind: int = 0,
+    ) -> int | None:
+        """Go on up to a byte.
+
+        With another view, stop at the first block behind a bit that is in it as well, so many
+        bits further in front, and return its number there.
+        """
+        layout, colours, position = self._layout, self.colours, self.position
+        bits, expected = 8 * stop, units * layout.kinds
+        kind = len(self.values) % layout.kinds
+        begin, end = 0, -1
         windows: list[int] = []
-        for index in range(most):
+        joins = None
+        for index in range(len(self.values), self.most(units)):
             # Up to seven bits fill the last byte. The last blocks may be as short as that.
             if position >= (bits if index < expected else bits - 7):
                 break
-            if position - 8 * begin >= end:
+            if known and position >= behind:
+                joins = known.block_at(position - moved, kind)
+                if joins is not None:
+                    break
+            if not 0 <= position - 8 * begin < end:
                 begin = position >> 3
                 part = min(_PART, stop - begin)
                 windows = _windows(data, begin, begin + part + LONGEST_BLOCK, stop)
@@ -411,25 +492,53 @@ class _Reader:
             self.sizes.append(log2(following - position))
             position = following
             kind = kind + 1 if kind + 1 < layout.kinds else 0
-        self._colours = colours
-        self.bits_left = bits - position
+        self.position = position
+        return joins
 
-    def add(self, other: "_Reader", count: int) -> None:
-        """Go on with so many blocks of another part. If there are fewer, some are missing."""
-        first, there = len(self.values), min(count, len(other.values))
-        self.positions += other.positions[:there]
-        self.values += other.values[:there]
-        self.sizes += other.sizes[:there]
-        self.impossible += [first + index for index in other.impossible if index < there]
-        for index in range(there, count):
-            self.impossible.append(first + index)
-            self.positions.append(max(other.positions[-1:] or self.positions[-1:] or [0]))
-            self.values.append(other._colours[self._layout.component[index % self._layout.kinds]])
+    def copy(self, view: Overview, begin: int, end: int, moved: int = 0) -> None:
+        """Take blocks of a view that are so many bits further on here."""
+        kinds, first = self._layout.kinds, len(self.values)
+        self.positions += array("q", [place + moved for place in view.positions[begin:end]])
+        changes = [a - b for a, b in zip(self.colours, view.colours(begin), strict=True)]
+        values = view.values[begin:end]
+        for place in range(min(kinds, len(values))):
+            change = changes[self._layout.component[(begin + place) % kinds]]
+            if change:
+                values[place::kinds] = array("i", [v + change for v in values[place::kinds]])
+        self.values += values
+        self.sizes += view.sizes[begin:end]
+        low, high = (bisect_left(view.impossible, place) for place in (begin, end))
+        self.impossible += [index - begin + first for index in view.impossible[low:high]]
+        if end > begin:
+            last = view.colours_behind(end - 1)
+            self.colours = [a + b for a, b in zip(last, changes, strict=True)]
+            self.position = view.end_of(end - 1) + moved
+
+    def fill_up(self, count: int) -> None:
+        """Take only so many blocks. If there are fewer, some are missing."""
+        place = max([*self.positions[-1:], self.position if not self.positions else 0])
+        for index in range(len(self.values), count):
+            self.impossible.append(index)
+            self.positions.append(place)
+            self.values.append(self.colours[self._layout.component[index % self._layout.kinds]])
             self.sizes.append(0.0)
+        del self.positions[count:], self.values[count:], self.sizes[count:]
+        self.impossible = [index for index in self.impossible if index < count]
+
+    def add(self, other: "_Reader") -> float:
+        """Put the blocks of the next part behind these and return its surplus."""
+        first = len(self.values)
+        self.positions += other.positions
+        self.values += other.values
+        self.sizes += other.sizes
+        self.impossible += [first + index for index in other.impossible]
+        return other.surplus
 
     def overview(
-        self, data: bytes, starts: tuple[int, ...], surpluses: tuple[float, ...]
+        self, data: bytes, starts: tuple[int, ...] = (0,), surpluses: tuple[float, ...] = ()
     ) -> Overview:
+        single = len(starts) == 1
+        surplus = len(self.values) / self._layout.kinds - self._layout.units
         return Overview(
             self._layout,
             data,
@@ -437,9 +546,9 @@ class _Reader:
             self.values,
             self.sizes,
             self.impossible,
-            self.bits_left if len(starts) == 1 else 0,
+            8 * len(data) - self.position if single else 0,
             starts,
-            surpluses,
+            (surplus,) if single else surpluses,
         )
 
 
