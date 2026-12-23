@@ -33,7 +33,7 @@ _RESTART = re.compile(rb"\xff[\xd0-\xd7]")
 _MOST_LOST = 3  # restart markers in a row
 _LAST = 100
 """Added to the number of values when a code says that the rest of the block is empty."""
-_INVALID = 1000
+_INVALID = 1 << 20
 _BIGGEST_STEP = 11  # bits of a colour difference
 _PART = 1 << 16  # bytes that are prepared at once
 LONGEST_BLOCK = 256  # bytes; 64 values of at most 27 bits

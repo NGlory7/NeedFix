@@ -85,8 +85,8 @@ class ScanRepair:
     deletions: Deletions
     view: Overview
     in_time: bool
-    doubts: tuple[int, ...]
-    """Units from which on the picture does not fit, although nothing was found there."""
+    doubts: Deletions
+    """What would be deleted from a damaged file, but not from one that looks healthy."""
 
 
 class _ScanSearch:
@@ -95,19 +95,18 @@ class _ScanSearch:
     def __init__(
         self,
         view: Overview,
-        suspicious: bool,
         jobs: int,
         check: Callable[[], None],
     ) -> None:
         self._original, self._starts = view.data, view.starts
         self._view = view
-        self._suspicious = suspicious or not view.healthy
+        self._suspicious = not view.healthy
         self._looked_healthy = not self._suspicious
         self._jobs = jobs
         self._check = check
         self._deletions: Deletions = ()
         self._known: dict[object, Finding | None] = {}
-        self._doubts: tuple[int, ...] = ()
+        self._doubts: Deletions = ()
 
     def run(self) -> ScanRepair:
         in_time = True
@@ -133,10 +132,14 @@ class _ScanSearch:
             found = self._findings(team, [_Task(spot) for spot in batch])
             if self._delete(found):
                 return True
+            if not self._suspicious:
+                for finding in found:
+                    if finding and accepted(finding, suspicious=True):
+                        self._doubts = joined(self._doubts, finding.offset, finding.length)
             for spot, finding in zip(batch, found, strict=True):
                 if finding and finding.before - finding.after >= _DOUBTFUL_GAIN:
                     doubtful.append(spot)
-        self._doubts = tuple(spot.visible for spot in doubtful)
+
         if not self._suspicious:
             return False
         # Something does not fit there, but nothing in that part of the scan is to blame.
@@ -258,6 +261,7 @@ class _ScanSearch:
             end = with_removed(finding.offset + finding.length - 1, before) + 1
             self._deletions = joined(self._deletions, start, end - start)
         self._suspicious = True
+        self._doubts = ()
         self._view = self._without(self._deletions)
         return True
 
@@ -287,14 +291,14 @@ def _key(task: _Task) -> object:
     )
 
 
-def repair_scan(view: Overview, suspicious: bool, deadline: float, jobs: int) -> ScanRepair:
+def repair_scan(view: Overview, deadline: float, jobs: int) -> ScanRepair:
     """Delete the junk in a scan as far as it is found until the deadline."""
 
     def check() -> None:
         if time.monotonic() > deadline:
             raise _TimeUpError
 
-    return _ScanSearch(view, suspicious, jobs, check).run()
+    return _ScanSearch(view, jobs, check).run()
 
 
 # --- the whole file ----------------------------------------------------------
@@ -393,11 +397,10 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
     if scan.clean:
         raw = data[scan.start : scan.end]
         clean, view = scan.read(data)
-        damaged = bool(header.edits) or not scan.has_end
-        done = repair_scan(view, damaged, deadline, jobs)
+        done = repair_scan(view, deadline, jobs)
         if done.deletions or not done.view.healthy:
             edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
-        unsolved += _unsolved(done, clean, scan.start)
+        unsolved += _unsolved(done, clean, scan.start, scan.end)
     if not scan.has_end:
         edits.append(Edit.insert(scan.end, END, "eoi", Evidence.CERTAIN))
     end = scan.end + (len(END) if scan.has_end else 0)
@@ -406,22 +409,22 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
     edits.sort(key=lambda edit: (edit.offset, edit.length))
     repaired = apply_edits(data, edits)
     outcome = rate(repaired)
-    if unsolved and outcome is Outcome.OPENS:
-        outcome = Outcome.PARTIAL
+
     return RepairResult(outcome, repaired, tuple(edits), tuple(unsolved), 0, 0, checked=scan.clean)
 
 
-def _unsolved(done: ScanRepair, clean: Unstuffed, start: int) -> list[Region]:
-    """The places that do not fit after the repair either."""
-    kinds = done.view.layout.kinds
-    places = [done.view.positions[index] // 8 for index in done.view.impossible]
-    places += [done.view.positions[unit * kinds] // 8 for unit in done.doubts]
-    offsets = sorted({clean.place(with_removed(place, done.deletions)) for place in places})
+def _unsolved(done: ScanRepair, clean: Unstuffed, start: int, end: int) -> list[Region]:
+    """The places that cannot be read after the repair either."""
+    places = {done.view.positions[index] // 8 for index in done.view.impossible}
+    places |= {offset for offset, _ in done.doubts}
+    offsets = sorted(clean.place(with_removed(place, done.deletions)) for place in places)
     regions: list[Region] = []
     for offset in offsets:
-        if regions and start + offset - regions[-1].offset < _SAME_PLACE:
+        first = start + offset
+        if regions and first - regions[-1].offset - regions[-1].length < _SAME_PLACE:
             first = regions.pop().offset
-            regions.append(Region("scan", first, start + offset + 1 - first, False, None))
-        else:
-            regions.append(Region("scan", start + offset, 1, False, None))
+        regions.append(Region("scan", first, start + offset + 1 - first, False, None))
+    if not regions and not done.view.healthy:
+        # The picture has moved somewhere, but nothing tells where.
+        regions.append(Region("scan", start, end - start, False, None))
     return regions

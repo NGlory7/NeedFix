@@ -82,6 +82,9 @@ def picture(kind):
     elif kind == "stripes":
         for i in range(-300, 400, 24):
             draw.line((i, 0, i + 300, 299), fill="black", width=9)
+    elif kind == "horizon":
+        image = Image.blend(image, Image.effect_noise((400, 300), 60).convert("RGB"), 0.4)
+        ImageDraw.Draw(image).rectangle((0, 200, 400, 300), fill=(9, 9, 12))
     elif kind == "rows":
         for i in range(0, 300, 24):
             draw.rectangle((0, i, 400, i + 11), fill=(i % 256, 0, 90))
@@ -90,7 +93,7 @@ def picture(kind):
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("kind", ["photo", "drawing", "stripes", "rows", "flat"])
+@pytest.mark.parametrize("kind", ["photo", "drawing", "stripes", "rows", "horizon", "flat"])
 def test_nothing_is_accepted_in_a_healthy_file(kind):
     layout, scan = opened(picture(kind))
     judge = Judge(layout)

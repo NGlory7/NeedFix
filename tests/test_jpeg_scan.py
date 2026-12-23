@@ -154,3 +154,23 @@ def test_scan_is_checked_completely(subsampling):
 def test_progressive_scan_is_not_called_checked():
     structure = analyze(FileType.JPEG, jpeg_photo(progressive=True))
     assert structure.complete and not structure.checked
+
+
+def test_every_difference_between_two_blocks_can_be_read():
+    """At the best quality, neighbours can differ by any number up to more than two thousand."""
+    shades = [round(128 + d / 8) for d in range(-1016, 1016, 8)] * 2
+    random.Random(4).shuffle(shades)
+    row = b"".join(bytes([shade]) * 8 for shade in shades)
+    image = Image.frombytes("L", (len(row), 8), row * 8)
+    differences = set()
+    for shift in range(8):
+        # Single pixels make every mean possible.
+        pixels = image.load()
+        for block in range(len(shades)):
+            pixels[8 * block, 0] = max(0, min(255, pixels[8 * block, 0] + shift))
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=100, optimize=True)
+        view = overview(*opened(buffer.getvalue()))
+        assert view.healthy
+        differences |= {abs(view.step(index)) for index in range(1, len(view.values))}
+    assert 1000 in differences and max(differences) > 1500

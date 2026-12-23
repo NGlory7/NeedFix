@@ -116,7 +116,8 @@ def render_repair(
     lines = [messages.repair_type(file_type, match)]
     if result.outcome is Outcome.VERIFIED and not result.edits:
         return "\n".join([*lines, messages.NOTHING_TO_REPAIR])
-    if result.outcome is Outcome.OPENS and not result.edits and result.checked:
+    nothing = not result.edits and not result.unsolved and result.checked
+    if result.outcome is Outcome.OPENS and nothing:
         return "\n".join([*lines, messages.NOTHING_FOUND])
 
     deleted = [e for e in result.edits if e.kind is EditKind.DELETE and e.reason == "junk"]

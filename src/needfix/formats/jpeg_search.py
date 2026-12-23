@@ -56,7 +56,8 @@ _MORE_BLOCKS = 200
 _LEAST_GAIN, _CERTAIN_GAIN, _OBVIOUS_GAIN = 800.0, 1500.0, 4000.0
 """How much better the picture has to fit, if the file shows other damage too and if it
 does not. In healthy photos no deletion gained more than 750, and true ones gain thousands."""
-_OBVIOUS_BREAKS = 1500.0
+_CERTAIN_BREAKS, _OBVIOUS_BREAKS = 250.0, 1500.0
+_NEAR_ROW_START = 6
 _AROUND = 8  # units behind a deletion that may be broken
 
 
@@ -112,6 +113,10 @@ class Finding:
     """How badly the units around the deletion fit to the ones on their left."""
     shift: float | None
     """How many units fewer the scan has then, or None if that is not certain."""
+    first_row: bool
+    """Whether the deletion is in the first row, which has nothing above it."""
+    row_starts: bool
+    """Whether a row starts close to the deletion."""
 
 
 def accepted(finding: Finding, suspicious: bool) -> bool:
@@ -124,10 +129,18 @@ def accepted(finding: Finding, suspicious: bool) -> bool:
     gain = finding.before - finding.after
     left = finding.after / max(1.0, finding.before)
     broken = finding.breaks_after / max(1.0, finding.breaks_before)
+    if suspicious and finding.first_row:
+        # Little can be compared there, so it has to be very clear.
+        return gain >= 2500 and left <= 0.5 and (broken <= 0.5 or gain >= 6000)
     if suspicious:
-        return gain >= _LEAST_GAIN and (
-            (left <= 0.8 and broken <= 0.85) or (left <= 0.45 and broken <= 1.2)
-        )
+        if left <= 0.45:
+            return gain >= _LEAST_GAIN and broken <= 1.2
+        clear = gain >= 2500 or (gain >= 1500 and finding.breaks_before >= 250)
+        return clear and left <= 0.77 and broken <= 0.85
+    # Many pictures have an edge from the left to the right. It looks like a wrong colour from
+    # the start of a row on.
+    if finding.first_row or (finding.row_starts and finding.shift == 0):
+        return False
     obvious = gain >= _OBVIOUS_GAIN and finding.breaks_before >= _OBVIOUS_BREAKS
     if obvious and left <= 0.5 and broken <= 0.5:
         return True
@@ -135,7 +148,9 @@ def accepted(finding: Finding, suspicious: bool) -> bool:
     return (
         finding.shift == 0
         and gain >= _CERTAIN_GAIN
-        and ((left <= 0.65 and broken <= 0.7) or (left <= 0.5 and broken <= 1))
+        and finding.breaks_before >= _CERTAIN_BREAKS
+        and left <= 0.65
+        and broken <= 0.7
     )
 
 
@@ -375,7 +390,14 @@ class Judge:
             sum(seams_before[around]),
             sum(seams[number][around]),
             search.shift(guess),
+            spot.first + unit < self._layout.across,
+            self._is_row_start(spot.first + unit),
         )
+
+    def _is_row_start(self, unit: int) -> bool:
+        across = self._layout.across
+        column = unit % across
+        return column <= max(_NEAR_ROW_START, across // 20) or column >= across - 3
 
     def exact(self, spot: Spot, place: tuple[int, int]) -> Finding | None:
         """Where exactly the junk is, if a deletion near it is known.
@@ -404,7 +426,15 @@ class Judge:
         guess = guesses[best]
         shift = search.shift(guess)
         return Finding(
-            spot.offset + guess.offset, guess.length, sums[0], sums[best], 0.0, 0.0, shift
+            spot.offset + guess.offset,
+            guess.length,
+            sums[0],
+            sums[best],
+            0.0,
+            0.0,
+            shift,
+            False,
+            False,
         )
 
     def _ratings(
