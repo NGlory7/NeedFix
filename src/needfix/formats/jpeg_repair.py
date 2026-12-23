@@ -65,9 +65,13 @@ class _Task:
     lengths: range = LENGTHS
     shift: float | None = None
     instead: tuple[int, int] | None = None
+    exact: tuple[int, int] | None = None
+    """Look for the exact place of this deletion only."""
 
 
 def _look(judges: _Judges, task: _Task) -> Finding | None:
+    if task.exact:
+        return judges.judge.exact(task.spot, task.exact)
     return judges.judge(task.spot, task.lengths, task.shift, task.instead)
 
 
@@ -111,6 +115,7 @@ class _ScanSearch:
             try:
                 while self._round(team):
                     self._check()
+                self._find_exact_places(team)
             except _TimeUpError:
                 in_time = False
         if self._looked_healthy and not self._view.healthy:
@@ -165,17 +170,11 @@ class _ScanSearch:
 
     def _revise(self, team: _Looking) -> bool:
         """Put every piece back and look again, now that the junk around it is gone."""
-        tasks, others = [], []
-        for number, (offset, length) in enumerate(self._deletions):
-            rest = self._deletions[:number] + self._deletions[number + 1 :]
-            place = offset - sum(size for start, size in rest if start < offset)
-            spot = spot_at(overview(self._view.layout, remove(self._original, rest)), place)
-            if spot:
-                tasks.append(_Task(spot, instead=(place - spot.offset, length)))
-                others.append(rest)
+        put_back = self._put_back()
+        tasks = [_Task(spot, instead=place) for spot, place, _ in put_back]
         better = [
             (finding.before - finding.after, finding, rest)
-            for finding, rest in zip(self._findings(team, tasks), others, strict=True)
+            for finding, (_, _, rest) in zip(self._findings(team, tasks), put_back, strict=True)
             if finding and finding.before - finding.after >= _BETTER
         ]
         if not better:
@@ -183,6 +182,34 @@ class _ScanSearch:
         _, finding, rest = max(better, key=lambda item: item[0])
         self._deletions = rest
         return self._delete([finding], sure=True)
+
+    def _put_back(self) -> list[tuple[Spot, tuple[int, int], Deletions]]:
+        """For every deletion the spot without it, its place there, and all other ones."""
+        found = []
+        for number, (offset, length) in enumerate(self._deletions):
+            rest = self._deletions[:number] + self._deletions[number + 1 :]
+            place = offset - sum(size for start, size in rest if start < offset)
+            spot = spot_at(overview(self._view.layout, remove(self._original, rest)), place)
+            if spot:
+                found.append((spot, (place - spot.offset, length), rest))
+        return found
+
+    def _find_exact_places(self, team: _Looking) -> None:
+        """Move every deletion to the place where it breaks the fewest blocks."""
+        put_back = self._put_back()
+        tasks = [_Task(spot, exact=place) for spot, place, _ in put_back]
+        findings = self._findings(team, tasks)
+        for finding, (spot, place, rest) in zip(findings, put_back, strict=True):
+            if not finding:
+                continue
+            old = with_removed(spot.offset + place[0], rest)
+            start = with_removed(finding.offset, rest)
+            end = with_removed(finding.offset + finding.length - 1, rest) + 1
+            others = tuple(piece for piece in self._deletions if piece[0] != old)
+            deletions = joined(others, start, end - start)
+            view = overview(self._view.layout, remove(self._original, deletions))
+            if len(others) < len(self._deletions) and view.surplus == self._view.surplus:
+                self._deletions, self._view = deletions, view
 
     def _findings(self, team: _Looking, tasks: list[_Task]) -> list[Finding | None]:
         """The best deletion for every task. Most spots were there in the last round, too."""
@@ -236,6 +263,7 @@ def _key(task: _Task) -> object:
         task.lengths,
         task.shift,
         task.instead,
+        task.exact,
         spot.data,
         spot.position,
         spot.window,

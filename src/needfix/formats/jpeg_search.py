@@ -8,7 +8,7 @@ looked for there without knowing the others.
 
 from array import array
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import accumulate
 from math import log2
@@ -195,7 +195,8 @@ def spot_at(view: Overview, place: int) -> Spot | None:
     unit = max(0, bisect_right(view.positions, 8 * place) - 1) // view.layout.kinds
     if unit >= view.layout.units or not view.values:
         return None
-    return _spot(view, _scales(view), Alarm(0.0, unit, unit, unit, unit))
+    # The row below has to be seen as well.
+    return _spot(view, _scales(view), Alarm(0.0, unit, unit, unit, unit + _AROUND))
 
 
 def spots(view: Overview, shift: int | None = None) -> list[Spot]:
@@ -362,6 +363,36 @@ class Judge:
             sum(seams_before[around]),
             sum(seams[number][around]),
             search.shift(guess),
+        )
+
+    def exact(self, spot: Spot, place: tuple[int, int]) -> Finding | None:
+        """Where exactly the junk is, if a deletion near it is known.
+
+        Many deletions lead to the same picture except for the few blocks around them. The
+        right one leaves blocks there that fit to their neighbours, too.
+        """
+        search = _Search(self._layout, spot)
+        known = search.guess(*place)
+        if known is None:
+            return None
+        guesses, rows = [known], [search.row(known)]
+        for guess in search.alike(known):
+            row = search.row(guess)
+            if row and rows[0] and row.units == rows[0].units:
+                guesses.append(guess)
+                rows.append(row)
+        whole = [row for row in rows if row]
+        rated = self._ratings(spot, whole) if rows[0] else None
+        if rated is None:
+            return None
+        sums = [sum(rating[: whole[0].units]) for rating in rated[0]]
+        best = min(range(len(sums)), key=sums.__getitem__)
+        if sums[best] >= sums[0]:
+            return None
+        guess = guesses[best]
+        shift = search.shift(guess)
+        return Finding(
+            spot.offset + guess.offset, guess.length, sums[0], sums[best], 0.0, 0.0, shift
         )
 
     def _ratings(
@@ -582,10 +613,25 @@ class _Search:
 
     def guesses(self, lengths: range, shift: float | None = None) -> list[_Guess]:
         """A few deletions for every way to go on, the best one first."""
-        spot = self._spot
-        found: list[_Guess] = []
-        block, data, starts = 0, spot.data, self._main.positions
+        return self._best([*self._all(lengths)], shift)
 
+    def alike(self, known: _Guess) -> list[_Guess]:
+        """Other deletions with the same picture behind them."""
+        way = self._way(known)
+        same = [guess for guess in self._all(LENGTHS) if self._way(guess) == way]
+        same.sort(key=lambda guess: (guess.cost + guess.path.costs[-1], guess.offset))
+        return same[:_MOST_PICTURES]
+
+    def _way(self, guess: _Guess) -> object:
+        """What is equal if two deletions lead to the same blocks and colours."""
+        path = guess.path
+        if path.joins < 0:
+            return path.positions[0], guess.index, guess.colours
+        return guess.index + path.count - path.joins, self._change(guess)
+
+    def _all(self, lengths: range) -> Iterator[_Guess]:
+        spot = self._spot
+        block, data, starts = 0, spot.data, self._main.positions
         # Behind the longest deletion there has to be something.
         stop = min(spot.window[1], len(data) - lengths[-1] - 2)
         for offset in range(spot.window[0], stop):
@@ -597,8 +643,7 @@ class _Search:
                     continue
                 guess = self._guess(block, offset, length)
                 if guess:
-                    found.append(guess)
-        return self._best(found, shift)
+                    yield guess
 
     def guess(self, offset: int, length: int) -> _Guess | None:
         """One certain deletion."""
@@ -630,13 +675,10 @@ class _Search:
         """Compare only the most promising deletions of every way to go on."""
         ways: dict[object, list[tuple[float, int]]] = {}
         for number, guess in enumerate(found):
-            path = guess.path
             if shift is not None and not self._moves_by(guess, shift):
                 continue
-            way: object = (path.positions[0], guess.index, guess.colours)
-            if path.joins >= 0:
-                way = guess.index + path.count - path.joins, self._change(guess)
-            ways.setdefault(way, []).append((guess.cost + path.costs[-1], number))
+            cost = guess.cost + guess.path.costs[-1]
+            ways.setdefault(self._way(guess), []).append((cost, number))
         few = [found[n] for way in ways.values() for _, n in sorted(way)[:_SAME_WAY]]
         costs = self._costs(few)
         order = sorted(range(len(few)), key=lambda n: (costs[n], few[n].offset, few[n].length))

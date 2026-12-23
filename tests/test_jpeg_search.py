@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 from test_jpeg_scan import opened
 
 from needfix.formats.jpeg_scan import overview
-from needfix.formats.jpeg_search import LENGTHS, Judge, _Search, accepted, spots
+from needfix.formats.jpeg_search import LENGTHS, Judge, _Search, accepted, spot_at, spots
 
 
 def with_junk(layout, scan, *places, seed=0):
@@ -121,3 +121,19 @@ def test_a_picture_is_rated_alike_whatever_it_is_compared_with(seed):
         for row, rating in list(zip(rows, together, strict=True))[::20]:
             alone = judge._ratings(spot, [row])[0][0]
             assert abs(sum(alone[: row.units]) - sum(rating[: row.units])) < 100
+
+
+def test_the_exact_bytes_are_preferred():
+    """Not every piece can be found exactly, but the second look finds more of them."""
+    first, second = 0, 0
+    for seed in range(10):
+        layout, scan = opened(jpeg_photo(480, 360, 2 * (seed % 2)))
+        place = 3000 + 700 * seed
+        data = scan[:place] + random.Random(seed).randbytes(9) + scan[place:]
+        judge = Judge(layout)
+        spot = spot_at(overview(layout, data), place)
+        finding = judge(spot)
+        exact = judge.exact(spot, (finding.offset - spot.offset, finding.length)) or finding
+        first += without(data, finding) == scan
+        second += without(data, exact) == scan
+    assert second >= 6 and second > first
