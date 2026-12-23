@@ -26,6 +26,7 @@ from needfix.formats.jpeg import (
     segments,
 )
 from needfix.identify import FileType
+from needfix.workers import Check, go_on
 
 _LONGEST = 16  # bits of a code
 _BLOCK = 64
@@ -80,8 +81,8 @@ def unstuffed(raw: bytes, interval: int = 0, units: int = 0) -> Unstuffed:
 def _restarts(raw: bytes, count: int) -> list[int]:
     """The places of so many restart markers, which are numbered from 0 to 7 again and again.
 
-    If a marker is lost, its place is that of the next one. Junk may look like a marker, but
-    seldom like the right one.
+    If a marker is lost, its place is that of the next one. At the end, there may be fewer.
+    Junk may look like a marker, but seldom like the right one.
     """
     seen = [(match.start(), raw[match.start() + 1] & 7) for match in _RESTART.finditer(raw)]
     places: list[int] = []
@@ -95,7 +96,7 @@ def _restarts(raw: bytes, count: int) -> list[int]:
                 continue
             places += [place] * lost
         places.append(place)
-    return (places + [len(raw)] * (count - len(places)))[:count]
+    return places[:count]
 
 
 @lru_cache(maxsize=32)
@@ -395,24 +396,37 @@ class Overview:
     @property
     def surplus(self) -> float:
         """How many units more there are than the picture has."""
-        return sum(self.surpluses)
+        return sum(self.surpluses) - self._missing
+
+    @property
+    def _missing(self) -> int:
+        """Units in the parts behind the last restart marker that was found."""
+        if len(self.starts) == 1:
+            return 0
+        return max(0, self.layout.units - len(self.starts) * self.layout.part)
 
     @property
     def healthy(self) -> bool:
-        return not self.impossible and not any(self.surpluses) and 0 <= self.bits_left < 8
+        whole = not self.impossible and not any(self.surpluses) and not self._missing
+        return whole and 0 <= self.bits_left < 8
 
 
-def overview(layout: Layout, data: bytes, starts: Sequence[int] = (0,)) -> Overview:
+def overview(
+    layout: Layout, data: bytes, starts: Sequence[int] = (0,), check: Check = go_on
+) -> Overview:
     """Read all blocks. Data that goes on far too long is cut off.
 
-    With restart markers, `starts` are the places where the parts between them begin.
+    With restart markers, `starts` are the places where the parts between them begin. `check`
+    is called again and again and may end this with an exception.
     """
     if len(starts) == 1:
         blocks = _Reader(layout, 0)
-        blocks.read(data, len(data), layout.units)
+        blocks.read(data, len(data), layout.units, check=check)
         return blocks.overview(data)
-    parts = _Reader(layout, 0)
-    surpluses = [parts.add(_part_of(layout, data, starts, number)) for number in range(len(starts))]
+    parts, surpluses = _Reader(layout, 0), []
+    for number in range(len(starts)):
+        check()
+        surpluses.append(parts.add(_part_of(layout, data, starts, number)))
     return parts.overview(data, tuple(starts), tuple(surpluses))
 
 
@@ -452,6 +466,7 @@ class _Reader:
         known: Overview | None = None,
         moved: int = 0,
         behind: int = 0,
+        check: Check = go_on,
     ) -> int | None:
         """Go on up to a byte.
 
@@ -473,6 +488,7 @@ class _Reader:
                 if joins is not None:
                     break
             if not 0 <= position - 8 * begin < end:
+                check()
                 begin = position >> 3
                 part = min(_PART, stop - begin)
                 windows = _windows(data, begin, begin + part + LONGEST_BLOCK, stop)
@@ -516,12 +532,14 @@ class _Reader:
 
     def fill_up(self, count: int) -> None:
         """Take only so many blocks. If there are fewer, some are missing."""
-        place = max([*self.positions[-1:], self.position if not self.positions else 0])
-        for index in range(len(self.values), count):
-            self.impossible.append(index)
-            self.positions.append(place)
-            self.values.append(self.colours[self._layout.component[index % self._layout.kinds]])
-            self.sizes.append(0.0)
+        place = self.positions[-1] if self.positions else self.position
+        first, kinds = len(self.values), self._layout.kinds
+        missing = max(0, count - first)
+        unit = array("i", [self.colours[number] for number in self._layout.component])
+        self.values += (unit * (missing // kinds + 2))[first % kinds :][:missing]
+        self.positions += array("q", [place]) * missing
+        self.sizes += array("f", [0.0]) * missing
+        self.impossible += range(first, count)
         del self.positions[count:], self.values[count:], self.sizes[count:]
         self.impossible = [index for index in self.impossible if index < count]
 

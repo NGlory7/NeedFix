@@ -15,6 +15,7 @@ from statistics import median
 from PIL import Image, ImageMath
 
 from needfix.formats.jpeg_scan import Overview
+from needfix.workers import Check, go_on
 
 _SHIFTS = range(-8, 17)
 """How many units one piece of junk may add to a row or take away from it."""
@@ -22,6 +23,7 @@ _CAP = 5.0
 _LEAST = 8.0
 _MOST = 40
 _FEW = 10
+_WIDEST_FIRST_ROW = 1000  # units
 _UNREADABLE = 50.0
 _LOOK = 600  # bytes of a wrong part that are looked at together
 _TOLERANCE = 4.0
@@ -137,16 +139,17 @@ def misfit_of_rows(view: Overview) -> float:
     return sum(costs) / len(costs)
 
 
-def alarms(view: Overview) -> list[Alarm]:
+def alarms(view: Overview, check: Check = go_on) -> list[Alarm]:
     """The places where junk seems to be, the clearest one first."""
     across, count = view.layout.across, len(view.values) // view.layout.kinds
     if count < across + _LEAST_BLOCKS:
         return _unreadable(view)
     parts = _parts(view, count)
     found = [*_unreadable(view), *_wrong_parts(view), *_first_row(parts, count, across)]
-    for unit, shift in _shifted_rows(parts, count, across):
+    for unit, shift in _shifted_rows(parts, count, across, check):
         found.append(_first_unit(parts, count, across, unit, shift))
     for unit in range(across, count - _LEAST_BLOCKS, max(_LEAST_BLOCKS, across // 4)):
+        check()
         found.append(_first_unit(parts, count, across, unit, 0))
     chosen: list[Alarm] = []
     for alarm in sorted(found, key=lambda alarm: (-alarm.points, alarm.unit)):
@@ -208,11 +211,14 @@ def _unreadable(view: Overview) -> list[Alarm]:
     return [Alarm(_UNREADABLE, unit, unit, unit, unit) for unit in units[: 10 * _MOST]]
 
 
-def _shifted_rows(parts: list[_Part], count: int, across: int) -> Iterator[tuple[int, int]]:
+def _shifted_rows(
+    parts: list[_Part], count: int, across: int, check: Check
+) -> Iterator[tuple[int, int]]:
     """The units whose row fits better if it is moved, and by how much, best first."""
     in_place = _sums_of_rows(_costs(parts, count, across), across)
     best, shifts = [float("inf")] * count, [0] * count
     for shift in _shifts(across):
+        check()
         if shift:
             for unit, cost in enumerate(
                 _sums_of_rows(_costs(parts, count, across + shift), across)
@@ -298,6 +304,8 @@ def _first_unit(parts: list[_Part], count: int, across: int, unit: int, shift: i
 
 def _first_row(parts: list[_Part], count: int, across: int) -> list[Alarm]:
     """Junk in the first row: only the units before it have the right ones below them."""
+    if across > _WIDEST_FIRST_ROW:
+        return []
     units = range(across, min(count, 2 * across))
     best = 0.0, 0, 0, 0
     for shift in _shifts(across):

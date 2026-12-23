@@ -66,7 +66,7 @@ class Table:
         room = 1
         for count in self.counts:
             room = 2 * room - count
-            if room < 0:
+            if room < 1:  # the code of ones only has to stay free
                 return False
         return len(set(self.symbols)) == len(self.symbols) == sum(self.counts) > 0
 

@@ -15,6 +15,13 @@ CONTEXT = multiprocessing.get_context("spawn")
 """Start fresh processes on every system. Copies of a running one can break on Linux."""
 _CHECK_INTERVAL = 0.2
 
+type Check = Callable[[], None]
+"""Long calculations call it again and again. It ends them with an exception."""
+
+
+def go_on() -> None:
+    """The check of a calculation that nobody wants to end."""
+
 
 def ignore_interrupts() -> None:
     """Ctrl+C reaches every process; only the main one shall react."""
@@ -73,7 +80,7 @@ class Team[S, T, R]:
         if jobs > 1:
             self._pool = ProcessPoolExecutor(min(jobs, MAX_JOBS), CONTEXT, _start, (work, shared))
 
-    def map(self, tasks: Sequence[T], check: Callable[[], None]) -> Iterator[tuple[int, R]]:
+    def map(self, tasks: Sequence[T], check: Check) -> Iterator[tuple[int, R]]:
         """The number and the result of every task, in any order.
 
         `check` is called again and again. It ends the work with an exception.
@@ -93,7 +100,7 @@ class Team[S, T, R]:
 
     @staticmethod
     def _with_others(
-        pool: ProcessPoolExecutor, tasks: Sequence[T], check: Callable[[], None]
+        pool: ProcessPoolExecutor, tasks: Sequence[T], check: Check
     ) -> Iterator[tuple[int, R]]:
         numbers: dict[Future[R], int] = {}
         try:

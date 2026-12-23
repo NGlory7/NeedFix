@@ -19,12 +19,15 @@ from PIL import Image, ImageChops, ImageMath
 from needfix.formats.jpeg_alarm import Alarm, alarms, alarms_for
 from needfix.formats.jpeg_scan import LONGEST_BLOCK, SKIP, Blocks, Layout, Overview
 from needfix.formats.jpeg_strips import Stretch, Strips, bits
+from needfix.workers import Check, go_on
 
 LENGTHS = range(1, 25)
 _LOOK_BACK, _LOOK_AHEAD = 300, 110
 """How many bytes around the first unit that does not fit may hold the junk."""
 _LONGEST_LOOK = 800
 _UNITS_BACK, _UNITS_AHEAD = 8, 3
+_WIDEST = 400
+"""So many units behind the first damaged one are enough to compare."""
 _DOUBT = 100.0
 """What it costs a deletion if the scan has the wrong number of units after it."""
 _LEAST_UNITS = 3
@@ -54,8 +57,8 @@ _BATCH = 1000  # deletions that are rated at once
 _MORE_BLOCKS = 200
 """How many blocks behind the compared part may move into it."""
 _LEAST_GAIN, _CERTAIN_GAIN, _OBVIOUS_GAIN = 800.0, 1500.0, 4000.0
-"""How much better the picture has to fit, if the file shows other damage too and if it
-does not. In healthy photos no deletion gained more than 750, and true ones gain thousands."""
+"""How much better the picture has to fit, if the file shows other damage too, if it does not,
+and if the case is so clear that the number of units does not matter."""
 _CERTAIN_BREAKS, _OBVIOUS_BREAKS = 250.0, 1500.0
 _NEAR_ROW_START = 6
 _AROUND = 8  # units behind a deletion that may be broken
@@ -214,15 +217,17 @@ def spot_at(view: Overview, place: int, scales: Scales) -> Spot | None:
     return _spot(view, scales, Alarm(0.0, unit, unit, unit, unit + _AROUND))
 
 
-def spots(view: Overview, shift: int | None = None) -> list[Spot]:
+def spots(view: Overview, shift: int | None = None, check: Check = go_on) -> list[Spot]:
     """The places in a scan where junk may be, the clearest one first.
 
     If it is known how many units the last piece of junk has added, less is enough to
     suspect a place.
     """
-    found = alarms(view) if shift is None else alarms_for(view, shift)
+    found = alarms(view, check) if shift is None else alarms_for(view, shift)
     scales = usual_differences(view) if found else None
-    return [_spot(view, scales, alarm) for alarm in found if scales]
+    # Units behind the end of the picture move into it when others are taken away.
+    inside = [alarm for alarm in found if alarm.unit < view.layout.units]
+    return [_spot(view, scales, alarm) for alarm in inside if scales]
 
 
 def _limits(layout: Layout) -> list[tuple[int, int]]:
@@ -284,7 +289,7 @@ def _spot(view: Overview, scales: Scales, alarm: Alarm) -> Spot:
         positions[first] - 8 * offset,
         _sum(colours, added),
         (-(-positions[first] >> 3) - offset, window_end - offset),
-        min(alarm.visible - start + across, part_end - start),
+        min(alarm.visible - start + min(across, _WIDEST), part_end - start),
         view.surpluses[part],
         scales,
         values,
@@ -334,7 +339,8 @@ class Judge:
         compared with the one without a deletion, or with the one that has another `instead`.
         """
         least = max(0, spot.visible - spot.first) + _LEAST_UNITS
-        if spot.units < least + _LEAST_UNITS:
+        nothing_above = min(spot.lead, self._layout.across) >= spot.units
+        if spot.units < least + _LEAST_UNITS or nothing_above:
             return None
         search = _Search(self._layout, spot)
         guesses, rows = [], []
@@ -473,7 +479,7 @@ class Judge:
             add(seams, 1, 0.5 * high, _part(starts, 1, units), _part(ends, 0, units - 1))
             tops = _every(picture, 1, high, 0, edge)
             bottoms = _every(picture, 1, high, 0, high - 1 - edge)
-            if above:
+            if above and spot.lead < units:
                 lowest = _every(above[number], 1, high, 0, high - 1 - edge)
                 line = b"".join(
                     lowest.crop((0, row, size * wide, row + 1)).tobytes()

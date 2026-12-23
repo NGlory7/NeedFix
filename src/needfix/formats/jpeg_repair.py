@@ -6,7 +6,8 @@ its scan has exactly the blocks that the picture needs.
 
 import io
 import time
-from collections.abc import Callable, Iterable
+import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -31,7 +32,7 @@ from needfix.formats.jpeg_search import (
     spots,
     usual_differences,
 )
-from needfix.workers import Team
+from needfix.workers import Check, Team, go_on
 
 _BATCH = 2  # spots for every process before the best findings are used
 _LONG = range(LENGTHS.stop, 73)
@@ -100,7 +101,7 @@ class _ScanSearch:
         self,
         view: Overview,
         jobs: int,
-        check: Callable[[], None],
+        check: Check,
         damaged: bool,
     ) -> None:
         self._first_view = self._view = view
@@ -130,7 +131,7 @@ class _ScanSearch:
 
     def _round(self, team: _Looking) -> bool:
         """Look into the clearest spots until something can be deleted."""
-        places = spots(self._view)
+        places = spots(self._view, check=self._check)
         doubtful = []
         size = _BATCH * self._jobs
         for first in range(0, len(places), size):
@@ -321,16 +322,20 @@ def _key(task: _Task) -> object:
     )
 
 
+def _until(deadline: float) -> Check:
+    def check() -> None:
+        if time.monotonic() > deadline:
+            raise _TimeUpError
+
+    return check
+
+
 def repair_scan(view: Overview, deadline: float, jobs: int, damaged: bool = False) -> ScanRepair:
     """Delete the junk in a scan as far as it is found until the deadline.
 
     `damaged` tells that something else in the file is damaged.
     """
-
-    def check() -> None:
-        if time.monotonic() > deadline:
-            raise _TimeUpError
-
+    check = _until(deadline)
     return _ScanSearch(view, jobs, check, damaged).run()
 
 
@@ -350,10 +355,10 @@ class _Scan:
     def clean(self) -> bool:
         return self.frame.readable
 
-    def read(self, data: bytes) -> tuple[Unstuffed, Overview]:
+    def read(self, data: bytes, check: Check = go_on) -> tuple[Unstuffed, Overview]:
         layout = Layout(self.frame)
         clean = unstuffed(data[self.start : self.end], self.frame.interval, layout.units)
-        return clean, overview(layout, clean.data, clean.starts)
+        return clean, overview(layout, clean.data, clean.starts, check)
 
 
 def _scan_at(data: bytes, frame: Frame, start: int) -> _Scan:
@@ -370,14 +375,16 @@ def _scan_of(data: bytes) -> _Scan | None:
 
 def _opens(data: bytes) -> bool:
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        with warnings.catch_warnings():  # the caller has checked the size
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data), formats=["JPEG"]) as image:
+                image.load()
+    except Exception:  # Pillow raises many kinds of errors on damaged files
         return False
     return True
 
 
-def rate(data: bytes) -> Outcome:
+def rate(data: bytes, check: Check = go_on) -> Outcome:
     """Judge a file by itself. A JPEG file can never be verified, for it has no checksum.
 
     Most damaged files open, too. So the scan must have the right number of blocks.
@@ -385,7 +392,7 @@ def rate(data: bytes) -> Outcome:
     scan = _scan_of(data)
     if scan is None or scan.frame.too_large or not _opens(data):
         return Outcome.FAILED
-    if scan.clean and not scan.read(data)[1].healthy:
+    if scan.clean and not scan.read(data, check)[1].healthy:
         return Outcome.PARTIAL
     return Outcome.OPENS if scan.has_end and scan.end + len(END) == len(data) else Outcome.PARTIAL
 
@@ -427,14 +434,20 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
         size = scan.frame.width, scan.frame.height
         raise NeedFixError(messages.too_many_pixels(*size, MAX_PIXELS))
     edits, unsolved = [*header.edits], [*header.unsolved]
-    if scan.clean:
-        raw = data[scan.start : scan.end]
-        clean, view = scan.read(data)
-        damaged = bool(header.edits) or not scan.has_end
-        done = repair_scan(view, deadline, jobs, damaged)
-        if done.deletions or not done.view.healthy:
-            edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
-        unsolved += _unsolved(done, clean, scan.start, scan.end)
+    check = _until(deadline)
+    healthy = not scan.clean
+    try:
+        if scan.clean:
+            clean, view = scan.read(data, check)
+            damaged = bool(header.edits) or not scan.has_end
+            done = repair_scan(view, deadline, jobs, damaged)
+            healthy = done.view.healthy
+            if done.deletions or not healthy:
+                raw = data[scan.start : scan.end]
+                edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
+            unsolved += _unsolved(done, clean, scan.start, scan.end)
+    except _TimeUpError:  # not even enough time to read everything once
+        unsolved.append(Region("scan", scan.start, scan.end - scan.start, False, None))
     if not scan.has_end:
         edits.append(Edit.insert(scan.end, END, "eoi", Evidence.CERTAIN))
     end = scan.end + (len(END) if scan.has_end else 0)
@@ -442,7 +455,10 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
         edits.append(Edit.delete(end, len(data) - end, "trailing", Evidence.CERTAIN))
     edits.sort(key=lambda edit: (edit.offset, edit.length))
     repaired = apply_edits(data, edits)
-    outcome = rate(repaired)
+    try:
+        outcome = rate(repaired, check)
+    except _TimeUpError:  # the search has already read the result
+        outcome = Outcome.OPENS if healthy else Outcome.PARTIAL
 
     return RepairResult(outcome, repaired, tuple(edits), tuple(unsolved), 0, 0, checked=scan.clean)
 

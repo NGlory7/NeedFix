@@ -63,10 +63,13 @@ class Strips:
         wide, high = self._frame.unit
         header = write_header(self._frame, (units + leading) * wide, len(stretches) * high)
         file = io.BytesIO(header + packed.replace(b"\xff", b"\xff\x00") + END)
-        with Image.open(file) as image:
-            if len(self._frame.components) == 3:
-                image.draft("YCbCr", image.size)
-            parts = image.split()
+        try:
+            with Image.open(file, formats=["JPEG"]) as image:
+                if len(self._frame.components) == 3:
+                    image.draft("YCbCr", image.size)
+                parts = image.split()
+        except (OSError, SyntaxError, ValueError):  # Pillow does not accept the tables
+            return None
         return [part.crop((leading * wide, 0, part.width, part.height)) for part in parts]
 
     def _pack(self, stretches: Sequence[Stretch], units: int, leading: int) -> bytes | None:

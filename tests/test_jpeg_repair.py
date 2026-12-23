@@ -1,11 +1,14 @@
+import io
 import random
 import struct
 import time
+import tracemalloc
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from images import jpeg, jpeg_photo
+from PIL import Image
 from test_jpeg_scan import junk_in_scan
 
 from needfix.bench import right_share
@@ -13,8 +16,8 @@ from needfix.cli import main
 from needfix.edits import apply_edits
 from needfix.errors import NeedFixError
 from needfix.formats import Outcome
-from needfix.formats.jpeg import segments, write_segment
-from needfix.formats.jpeg_repair import rate, repair
+from needfix.formats.jpeg import Table, segments, write_segment
+from needfix.formats.jpeg_repair import _scan_of, rate, repair
 
 
 def repaired(data, seconds=40, jobs=2):
@@ -166,3 +169,47 @@ def test_only_a_damaged_header_makes_a_healthy_looking_scan_suspicious():
         raise AssertionError("no such damage")
     result = repaired(b"\xff\xd9" + damaged[2:])
     assert right_share(original, result.data) > 0.9
+
+
+def test_tables_that_no_decoder_accepts():
+    """A code of ones only is forbidden, and so are differences of more than 15 bits."""
+    counts = bytes([2]) + bytes(15)
+    assert not Table(counts, b"\x00\x01").valid
+    assert Table(bytes([1, 1]) + bytes(14), b"\x00\x01").valid
+
+
+def test_damage_near_the_end_of_a_scan_that_is_too_long():
+    """With many units too many, the last ones are behind the end of the picture."""
+    original = jpeg_photo(90, 60, 2)
+    start = segments(original)[1]
+    end = len(original) - 60
+    middle = original[start:end]
+    damaged = original[:start] + middle + middle[::-1] + middle + original[end:]
+    assert repaired(damaged, 3, 1).outcome is not Outcome.VERIFIED
+
+
+def test_small_file_that_claims_to_be_huge_needs_little_memory():
+    """With restart markers, all missing parts of a picture are known. They are not stored."""
+    data = jpeg_photo(64, 48, restart_marker_blocks=2)
+    size = data.index(b"\xff\xc0") + 5
+    data = data[:size] + struct.pack(">HH", 9000, 9000) + data[size + 4 :]
+    tracemalloc.start()
+    view = _scan_of(data).read(data)[1]
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20_000_000 and not view.healthy and view.surplus < -1_000_000
+    begin = time.monotonic()
+    assert repaired(data, 3, 1).outcome is Outcome.PARTIAL
+    assert time.monotonic() - begin < 15
+
+
+@pytest.mark.parametrize("size", [(65500, 16), (65500, 160), (30000, 200)])
+def test_very_wide_pictures(size):
+    """A picture of the size of a JPEG file cannot hold many such rows below each other."""
+    buffer = io.BytesIO()
+    Image.effect_noise(size, 30).save(buffer, "JPEG", quality=60)
+    data = buffer.getvalue()
+    begin = time.monotonic()
+    result = repaired(junk_in_scan(data, 3, 2), 6, 2)
+    assert time.monotonic() - begin < 30
+    assert result.outcome is not Outcome.VERIFIED
