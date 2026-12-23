@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from images import jpeg, png
+from images import gif, png
 
 from needfix.cli import main
 from needfix.report import scan
@@ -48,7 +48,7 @@ def test_truncated_png_exits_1(tmp_path, capsys):
 
 
 def test_unsupported_structure_is_not_called_healthy(tmp_path, capsys):
-    assert main(["scan", str(write(tmp_path, jpeg()))]) == 1
+    assert main(["scan", str(write(tmp_path, gif()))]) == 1
     assert "henüz yok" in capsys.readouterr().out
 
 

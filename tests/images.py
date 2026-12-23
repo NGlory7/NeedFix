@@ -109,9 +109,8 @@ def png_of_kind(kind: str, width: int = 90, height: int = 70, idat_size: int = 1
     return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(name, data) for name, data in chunks)
 
 
-@cache
-def photo(width: int = 320, height: int = 240, idat_size: int = 10**9) -> bytes:
-    """A smooth picture with a few shapes and a little grain, saved with row filters."""
+def _shapes(width: int, height: int) -> Image.Image:
+    """A smooth picture with a few shapes and a little grain."""
     ramp = Image.linear_gradient("L").resize((width, height))
     round_ = Image.radial_gradient("L").resize((width, height))
     image = Image.merge("RGB", (ramp, round_, Image.blend(ramp, round_, 0.5)))
@@ -122,8 +121,25 @@ def photo(width: int = 320, height: int = 240, idat_size: int = 10**9) -> bytes:
         colour = rng.randrange(256), rng.randrange(256), rng.randrange(256)
         draw.ellipse((x, y, x + size, y + size), fill=colour)
     grain = Image.frombytes("RGB", (width, height), rng.randbytes(width * height * 3))
+    return Image.blend(image, grain, 0.03)
+
+
+@cache
+def jpeg_photo(
+    width: int = 320, height: int = 240, subsampling: int = 0, mode: str = "RGB", **options: object
+) -> bytes:
+    """The picture of `photo` as a JPEG. The options are those of Pillow."""
     buffer = io.BytesIO()
-    Image.blend(image, grain, 0.03).save(buffer, "PNG")
+    image = _shapes(width, height).convert(mode)
+    image.save(buffer, "JPEG", **{"quality": 85, "subsampling": subsampling} | options)
+    return buffer.getvalue()
+
+
+@cache
+def photo(width: int = 320, height: int = 240, idat_size: int = 10**9) -> bytes:
+    """A smooth picture with a few shapes and a little grain, saved with row filters."""
+    buffer = io.BytesIO()
+    _shapes(width, height).save(buffer, "PNG")
     data = buffer.getvalue()
     start, packed, position = data[:33], b"", 33
     while position < len(data):

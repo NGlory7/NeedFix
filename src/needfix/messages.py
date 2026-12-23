@@ -36,7 +36,7 @@ REPAIR_HELP = "dosyayı onarır ve sonucu yeni bir dosyaya yazar; özgün dosya 
 BUDGET_HELP = "en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 
 STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
-INCOMPLETE = "PNG'nin zorunlu parçalarından biri eksik veya yanlış yerde."
+INCOMPLETE = "Dosyanın zorunlu parçalarından biri eksik veya yanlış yerde."
 INTERRUPTED = "İptal edildi."
 HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 
