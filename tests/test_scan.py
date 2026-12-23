@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from images import gif, png
+from images import gif, jpeg_photo, png
 
 from needfix.cli import main
 from needfix.report import scan
@@ -77,3 +77,14 @@ def test_repeats_in_healthy_parts_are_not_hints():
     assert scan(png(extra=[text])).hints == ()
     (hint,) = scan(png(extra=[text]) + b"\x9d" * 9).hints
     assert (hint.length, hint.unit) == (9, b"\x9d")
+
+
+def test_jpeg(tmp_path, capsys):
+    path = write(tmp_path, jpeg_photo())
+    assert main(["scan", str(path)]) == 0
+    path = write(tmp_path, jpeg_photo()[:9000] + jpeg_photo()[8000:])
+    assert main(["scan", str(path)]) == 1
+    assert "resim" in capsys.readouterr().out
+    path = write(tmp_path, jpeg_photo(progressive=True))
+    assert main(["scan", str(path)]) == 1
+    assert "denetlenemiyor" in capsys.readouterr().out

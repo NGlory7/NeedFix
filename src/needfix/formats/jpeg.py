@@ -11,8 +11,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 
-from needfix.formats.base import Region, Structure
-from needfix.identify import FileType
+from needfix.formats.base import MAX_PIXELS
 
 START = b"\xff\xd8"
 END = b"\xff\xd9"
@@ -99,6 +98,10 @@ class Frame:
     @property
     def progressive(self) -> bool:
         return self.marker in _PROGRESSIVE
+
+    @property
+    def too_large(self) -> bool:
+        return self.width * self.height > MAX_PIXELS
 
     @property
     def unit(self) -> tuple[int, int]:
@@ -414,30 +417,3 @@ def codes(table: Table) -> Iterator[tuple[int, int, int]]:
             yield symbol, code, length
             code += 1
         code <<= 1
-
-
-def _signature_region(data: bytes, length: int) -> Region:
-    if data[:length] == START:
-        return Region("signature", 0, length, True, 0)
-    first = data.find(START[:1], 0, length)
-    found = first >= 0 and data.find(START[1:], first + 1, length) >= 0
-    return Region("signature", 0, length, False, length - len(START) if found else None)
-
-
-def analyze(data: bytes) -> Structure:
-    """Split the file into its signature, its segments, the scan and anything behind it."""
-    found, start = segments(data)
-    regions = [_signature_region(data, found[0].begin if found else len(data))]
-    regions += (Region(s.label, s.begin, s.end - s.begin, s.healthy, s.surplus) for s in found)
-    end = end_of_image(data, start)
-    has_end = end - start >= len(END) and data.endswith(END, start, end)
-    scan_end = end - len(END) if has_end else end
-    if scan_end > start:
-        regions.append(Region("scan", start, scan_end - start, False, None))
-    if has_end:
-        regions.append(Region("EOI", scan_end, len(END), True, 0))
-    if end < len(data):
-        regions.append(Region("trailing", end, len(data) - end, False, len(data) - end))
-    labels = {region.label for region in regions}
-    complete = has_end and read_frame(found) is not None and {"DQT", "SOS"} <= labels
-    return Structure(FileType.JPEG, tuple(regions), complete)

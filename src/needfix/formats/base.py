@@ -6,6 +6,9 @@ from enum import StrEnum
 from needfix.edits import Edit
 from needfix.identify import FileType
 
+MAX_PIXELS = 100_000_000
+"""Pictures with more pixels are refused, because they would fill the memory."""
+
 
 @dataclass(frozen=True, slots=True)
 class Region:
@@ -26,12 +29,14 @@ class Region:
 class Structure:
     """The regions cover the whole file, in order and without gaps.
 
-    `complete` tells whether every part the format requires was found.
+    `complete` tells whether every part the format requires was found, and `checked`
+    whether this program could look into all of them.
     """
 
     type: FileType
     regions: tuple[Region, ...]
     complete: bool
+    checked: bool = True
 
 
 class Outcome(StrEnum):

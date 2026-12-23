@@ -37,6 +37,7 @@ BUDGET_HELP = "en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 
 STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
 INCOMPLETE = "Dosyanın zorunlu parçalarından biri eksik veya yanlış yerde."
+NOT_CHECKED = "Bu tür bir JPEG'in resim verisi denetlenemiyor, yalnızca başlığına bakıldı."
 INTERRUPTED = "İptal edildi."
 HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 
@@ -309,7 +310,12 @@ def repair_bench(
     )
 
 
-_LABELS = {"signature": "imza", "trailing": "dosya sonu", "unknown": "tanınmayan"}
+_LABELS = {
+    "signature": "imza",
+    "trailing": "dosya sonu",
+    "unknown": "tanınmayan",
+    "scan": "resim",
+}
 
 
 _OUTCOMES = {

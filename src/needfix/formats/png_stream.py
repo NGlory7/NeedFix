@@ -7,6 +7,8 @@ import zlib
 from dataclasses import dataclass
 from functools import cached_property
 
+from needfix.formats.base import MAX_PIXELS
+
 _CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 _DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 _ADAM7 = (
@@ -21,7 +23,6 @@ _ADAM7 = (
 _OUTPUT_STEP = 256 * 1024
 _INPUT_STEP = 256
 _MAX_FILTER = 4
-MAX_PIXELS = 100_000_000
 _MAX_SIZE = 9 * MAX_PIXELS  # 8 bytes for each pixel, and the filter bytes
 
 PIXEL_FORMATS = tuple((depth, colour) for colour, depths in _DEPTHS.items() for depth in depths)

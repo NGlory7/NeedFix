@@ -35,6 +35,7 @@ class ScanReport:
         return (
             self.structure is not None
             and self.structure.complete
+            and self.structure.checked
             and all(region.healthy for region in self.structure.regions)
         )
 
@@ -68,6 +69,8 @@ def render_text(report: ScanReport) -> str:
         lines.append(messages.scan_chunks(sum(r.healthy for r in chunks), len(chunks)))
         if not report.structure.complete:
             lines.append(messages.INCOMPLETE)
+        if not report.structure.checked:
+            lines.append(messages.NOT_CHECKED)
         damaged = [r for r in report.structure.regions if not r.healthy]
         if damaged:
             lines += ["", *(messages.scan_region(region) for region in damaged)]
@@ -88,6 +91,7 @@ def to_json(report: ScanReport) -> dict[str, object]:
             "changed": signature.changed,
         },
         "complete": structure.complete if structure else None,
+        "checked": structure.checked if structure else None,
         "regions": [
             {
                 "label": region.label,

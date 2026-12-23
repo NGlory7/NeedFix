@@ -16,12 +16,12 @@ from needfix import messages
 from needfix.crc import Deletions, remove
 from needfix.edits import Edit, EditKind, Evidence, apply_edits, rewrite
 from needfix.errors import NeedFixError
-from needfix.formats.base import Outcome, Region, RepairResult
+from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
 from needfix.formats.png import SIGNATURE, analyze
 from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames, may_hold_chunk
 from needfix.formats.png_many import TWO_PIECES, ManyPieces, near_to_far
 from needfix.formats.png_picture import Layout
-from needfix.formats.png_stream import MAX_PIXELS, PIXEL_FORMATS, Header, StreamCheck, has_a_row
+from needfix.formats.png_stream import PIXEL_FORMATS, Header, StreamCheck, has_a_row
 from needfix.identify import SIGNATURES, FileType, match_signature
 from needfix.search import never
 
