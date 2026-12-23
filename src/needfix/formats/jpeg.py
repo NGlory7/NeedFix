@@ -363,6 +363,7 @@ def read_frame(found: Sequence[Segment]) -> Frame | None:
         and size[0] == 8
         and height > 0
         and len(components) == size[5] == chosen[0]
+        and len(components) != 2  # Pillow does not know what these mean
         and all(1 <= c.across <= 4 and 1 <= c.down <= 4 for c in components)
         and (blocks <= _MAX_DIMENSION_UNITS or len(components) == 1)
         and chosen[-3:] == b"\x00\x3f\x00"

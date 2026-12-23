@@ -397,7 +397,7 @@ def test_an_accidental_crc_is_no_dead_end(session_of, seed):
     region = regions[rng.randrange(1, len(regions) - 1)]
     inside = range(region.offset + 108, region.offset + region.length - 54)
     data, junk = with_junk(original, rng.sample(inside, 5), seed)
-    session = session_of(data, budget=0.5, jobs=2)
+    session = session_of(data, budget=0.5, jobs=4)
     view = settled(session)
     for piece in junk:
         if view.phase is not Phase.SOLVED and piece not in pairs(view):
