@@ -19,6 +19,8 @@ _SOF, _DHT, _SOS, _DQT, _DRI, _APP0 = 0xC0, 0xC4, 0xDA, 0xDB, 0xDD, 0xE0
 _FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 _PROGRESSIVE = frozenset({0xC2, 0xC6, 0xCA, 0xCE})
 _READABLE = frozenset({0xC0, 0xC1})
+_WHOLE_SCAN = b"\x00\x3f\x00"
+"""The end of the SOS segment if the scan holds all details of the picture."""
 _NAMES = {_DHT: "DHT", _SOS: "SOS", _DQT: "DQT", _DRI: "DRI", 0xDC: "DNL", 0xCC: "DAC", 0xFE: "COM"}
 _NAMES |= {marker: f"SOF{marker - 0xC0}" for marker in _FRAMES}
 _NAMES |= {_APP0 + n: f"APP{n}" for n in range(16)}
@@ -122,7 +124,7 @@ class Frame:
         return -(-self.height // self.unit[1])
 
 
-def _tables(content: bytes) -> dict[int, Table] | None:
+def tables_in(content: bytes) -> dict[int, Table] | None:
     tables, position = {}, 0
     while position < len(content):
         counts = content[position + 1 : position + 17]
@@ -137,7 +139,7 @@ def _tables(content: bytes) -> dict[int, Table] | None:
     return tables or None
 
 
-def _quantisers(content: bytes) -> dict[int, bytes] | None:
+def quantisers_in(content: bytes) -> dict[int, bytes] | None:
     tables, position = {}, 0
     while position < len(content):
         kind = content[position]
@@ -149,12 +151,12 @@ def _quantisers(content: bytes) -> dict[int, bytes] | None:
     return tables or None
 
 
-def _fits(marker: int, content: bytes) -> bool | None:
+def fits(marker: int, content: bytes) -> bool | None:
     """Whether the content can belong to such a segment, or None if anything can."""
     if marker == _DQT:
-        return _quantisers(content) is not None
+        return quantisers_in(content) is not None
     if marker == _DHT:
-        return _tables(content) is not None
+        return tables_in(content) is not None
     if marker in _FRAMES:
         count = content[5] if len(content) > 5 else 0
         return 1 <= count <= 4 and len(content) == 6 + 3 * count
@@ -171,6 +173,11 @@ def _fits(marker: int, content: bytes) -> bool | None:
     return None
 
 
+def is_marker(data: bytes, position: int) -> bool:
+    """Whether a segment may start here."""
+    return _MARKER.match(data, position) is not None
+
+
 class _Walk:
     """Follows the segments of a file from one to the next."""
 
@@ -182,7 +189,7 @@ class _Walk:
         """Whether a whole picture may still follow."""
 
     def is_marker(self, position: int) -> bool:
-        return _MARKER.match(self._data, position) is not None
+        return is_marker(self._data, position)
 
     def stated_end(self, start: int) -> int:
         """The end according to the length, or 0 if there is no such length."""
@@ -197,7 +204,7 @@ class _Walk:
 
     def fits(self, start: int) -> bool | None:
         end = self.stated_end(start)
-        return _fits(self._data[start + 1], self._data[start + 4 : end]) if end else False
+        return fits(self._data[start + 1], self._data[start + 4 : end]) if end else False
 
     def is_chained(self, start: int) -> bool:
         """Whether a segment starts here and leads to the next one."""
@@ -239,8 +246,21 @@ class _Walk:
 
 def _scan_start(data: bytes, start: int) -> int | None:
     """Where a damaged SOS segment ends: behind the numbers that it always ends with."""
-    place = data.find(b"\x00\x3f\x00", start + 4, start + 14 + _NEARBY)
+    place = data.find(_WHOLE_SCAN, start + 4, start + 14 + _NEARBY)
     return place + 3 if place >= 0 else None
+
+
+def _first_segment(data: bytes, walk: _Walk) -> int | None:
+    if data.startswith(START):
+        return len(START)
+    # Junk in front of the start is not the same as a thumbnail inside something else.
+    place = data.find(START, 0, 2 * _NEARBY)
+    while place >= 0:
+        behind = place + len(START)
+        if walk.is_chained(walk.after_fill(behind)):
+            return behind
+        place = data.find(START, behind, 2 * _NEARBY)
+    return walk.next_chained(0)
 
 
 def segments(data: bytes) -> tuple[list[Segment], int]:
@@ -249,11 +269,11 @@ def segments(data: bytes) -> tuple[list[Segment], int]:
     Without a scan, that is the end of the file.
     """
     walk = _Walk(data)
-    first = len(START) if data.startswith(START) else walk.next_chained(0)
+    first = _first_segment(data, walk)
     found: list[Segment] = []
     if first is None:
         return found, len(data)
-    begin = first
+    begin, simple = first, False
     while begin < len(data):
         start = walk.after_fill(begin)
         front = 0
@@ -265,16 +285,20 @@ def segments(data: bytes) -> tuple[list[Segment], int]:
                 begin = stop
                 continue
             start, front = following, following - begin
-        segment = _segment(data, walk, begin, start, front)
+        segment = _segment(data, walk, begin, start, front, simple)
         found.append(segment)
         begin = segment.end
+        simple |= segment.marker in _READABLE
         if segment.marker == _SOS:
             break
     return found, begin
 
 
-def _segment(data: bytes, walk: _Walk, begin: int, start: int, front: int) -> Segment:
-    """The segment at `start` with `front` bytes of junk before it."""
+def _segment(data: bytes, walk: _Walk, begin: int, start: int, front: int, simple: bool) -> Segment:
+    """The segment at `start` with `front` bytes of junk before it.
+
+    A simple picture has only one scan, which starts with the same numbers in every file.
+    """
     marker, end, fits = data[start + 1], walk.stated_end(start), walk.fits(start)
 
     def until(stop: int, surplus: int | None, healthy: bool = False) -> Segment:
@@ -282,7 +306,7 @@ def _segment(data: bytes, walk: _Walk, begin: int, start: int, front: int) -> Se
         return Segment(marker, begin, start, stop, content, surplus, healthy and not front)
 
     if marker == _SOS:
-        if fits:
+        if fits and (not simple or data[end - 3 : end] == _WHOLE_SCAN):
             return until(end, front, healthy=True)
         stop = _scan_start(data, start)
         if stop is None:
@@ -339,12 +363,12 @@ def read_frame(found: Sequence[Segment]) -> Frame | None:
     quantisers: dict[int, bytes] = {}
     for segment in found:
         if segment.marker == _DHT:
-            tables |= _tables(segment.content) or {}
+            tables |= tables_in(segment.content) or {}
         elif segment.marker == _DQT:
-            quantisers |= _quantisers(segment.content) or {}
+            quantisers |= quantisers_in(segment.content) or {}
     marker = next((s.marker for s in found if s.marker in _FRAMES), _SOF)
     size, chosen, interval = _last(found, {marker}), _last(found, {_SOS}), _last(found, {_DRI})
-    if not size or not chosen or not _fits(marker, size) or not _fits(_SOS, chosen):
+    if not size or not chosen or not fits(marker, size) or not fits(_SOS, chosen):
         return None
     height, width = struct.unpack(">HH", size[1:5])
     used = dict(zip(chosen[1:-3:2], chosen[2:-3:2], strict=True))
@@ -366,7 +390,7 @@ def read_frame(found: Sequence[Segment]) -> Frame | None:
         and len(components) != 2  # Pillow does not know what these mean
         and all(1 <= c.across <= 4 and 1 <= c.down <= 4 for c in components)
         and (blocks <= _MAX_DIMENSION_UNITS or len(components) == 1)
-        and chosen[-3:] == b"\x00\x3f\x00"
+        and chosen[-3:] == _WHOLE_SCAN
         and needed <= set(tables)
         and all(component.quantiser in quantisers for component in components)
     )
@@ -404,7 +428,7 @@ def write_header(frame: Frame, width: int, height: int) -> bytes:
                 write_segment(_DHT, bytes([number]) + t.counts + t.symbols)
                 for number, t in frame.tables.items()
             ),
-            write_segment(_SOS, chosen + b"\x00\x3f\x00"),
+            write_segment(_SOS, chosen + _WHOLE_SCAN),
         ]
     )
 

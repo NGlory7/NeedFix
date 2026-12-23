@@ -172,7 +172,7 @@ def test_jpeg_pictures_are_compared_by_what_is_seen(tmp_path, capsys):
     (tmp_path / "a.jpg").write_bytes(original)
     summary = run_repair_bench(iter_cases(tmp_path, seed=3, insertions=1), budget=20, jobs=1)
     nearly, total, share = summary.pictures
-    assert total == 3 and 0 <= nearly <= 3 and 0 <= share <= 1
+    assert total == 3 and 0 <= nearly <= 3 and 0.3 < share <= 1
     assert main(["bench", str(tmp_path), "--repair", "--count", "1", "--budget", "5"]) == 0
     assert "/3 JPEG" in capsys.readouterr().out
 

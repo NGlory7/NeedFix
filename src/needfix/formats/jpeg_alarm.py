@@ -127,6 +127,15 @@ def _sums_of_rows(costs: list[float], across: int) -> list[float]:
     return [end - begin for begin, end in zip(sums, ends, strict=False)][: len(costs)]
 
 
+def misfit_of_rows(view: Overview) -> float:
+    """How badly rows usually fit to the one above. With a wrong width they hardly fit."""
+    across, count = view.layout.across, len(view.values) // view.layout.kinds
+    if count < across + _LEAST_BLOCKS:
+        return 0.0
+    costs = _costs(_parts(view, count), count, across)[across:]
+    return sum(costs) / len(costs)
+
+
 def alarms(view: Overview) -> list[Alarm]:
     """The places where junk seems to be, the clearest one first."""
     across, count = view.layout.across, len(view.values) // view.layout.kinds

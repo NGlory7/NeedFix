@@ -18,6 +18,7 @@ from needfix.edits import Edit, Evidence, apply_edits
 from needfix.errors import NeedFixError
 from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
 from needfix.formats.jpeg import END, START, Frame, end_of_image, read_frame, segments
+from needfix.formats.jpeg_header import repair_header
 from needfix.formats.jpeg_scan import Layout, Overview, Unstuffed, overview, unstuffed
 from needfix.formats.jpeg_search import (
     LENGTHS,
@@ -276,14 +277,16 @@ class _Scan:
         return self.frame.readable and not self.frame.interval
 
 
-def _scan_of(data: bytes) -> _Scan | None:
-    found, start = segments(data)
-    frame = read_frame(found)
-    if frame is None or not data.startswith(START):
-        return None
+def _scan_at(data: bytes, frame: Frame, start: int) -> _Scan:
     end = end_of_image(data, start)
     has_end = end - start >= len(END) and data.endswith(END, start, end)
     return _Scan(frame, start, end - len(END) if has_end else end, has_end)
+
+
+def _scan_of(data: bytes) -> _Scan | None:
+    found, start = segments(data)
+    frame = read_frame(found)
+    return _scan_at(data, frame, start) if frame and data.startswith(START) else None
 
 
 def _opens(data: bytes) -> bool:
@@ -336,23 +339,22 @@ def _moved(edits: Iterable[Edit], distance: int) -> list[Edit]:
 
 
 def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
-    """Repair a JPEG file. The deadline is a value of `time.monotonic()`.
-
-    Without further damage in the header, only the scan is searched for junk.
-    """
-    scan = _scan_of(data)
-    if scan is None:
-        return RepairResult(Outcome.FAILED, data, (), (), 0, 0)
+    """Repair a JPEG file. The deadline is a value of `time.monotonic()`."""
+    now = time.monotonic()
+    header = repair_header(data, now + max(0.0, deadline - now) / 4)
+    if header.frame is None:
+        return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0)
+    scan = _scan_at(data, header.frame, header.start)
     if scan.frame.too_large:
         size = scan.frame.width, scan.frame.height
         raise NeedFixError(messages.too_many_pixels(*size, MAX_PIXELS))
-    edits: list[Edit] = []
-    unsolved: list[Region] = []
+    edits, unsolved = [*header.edits], [*header.unsolved]
     if scan.clean:
         raw = data[scan.start : scan.end]
         clean = unstuffed(raw)
         view = overview(Layout(scan.frame), clean.data)
-        done = repair_scan(view, not scan.has_end, deadline, jobs)
+        damaged = bool(header.edits) or not scan.has_end
+        done = repair_scan(view, damaged, deadline, jobs)
         if done.deletions or not done.view.healthy:
             edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
         unsolved += _unsolved(done, clean, scan.start)
