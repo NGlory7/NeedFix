@@ -16,13 +16,13 @@ from needfix.formats.base import MAX_PIXELS
 START = b"\xff\xd8"
 END = b"\xff\xd9"
 _SOF, _DHT, _SOS, _DQT, _DRI, _APP0 = 0xC0, 0xC4, 0xDA, 0xDB, 0xDD, 0xE0
-_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 _PROGRESSIVE = frozenset({0xC2, 0xC6, 0xCA, 0xCE})
 _READABLE = frozenset({0xC0, 0xC1})
 _WHOLE_SCAN = b"\x00\x3f\x00"
 """The end of the SOS segment if the scan holds all details of the picture."""
 _NAMES = {_DHT: "DHT", _SOS: "SOS", _DQT: "DQT", _DRI: "DRI", 0xDC: "DNL", 0xCC: "DAC", 0xFE: "COM"}
-_NAMES |= {marker: f"SOF{marker - 0xC0}" for marker in _FRAMES}
+_NAMES |= {marker: f"SOF{marker - 0xC0}" for marker in FRAMES}
 _NAMES |= {_APP0 + n: f"APP{n}" for n in range(16)}
 UNKNOWN = 0
 """Stands for the marker of a segment that could not be recognised."""
@@ -163,7 +163,7 @@ def fits(marker: int, content: bytes) -> bool | None:
         return quantisers_in(content) is not None
     if marker == _DHT:
         return tables_in(content) is not None
-    if marker in _FRAMES:
+    if marker in FRAMES:
         count = content[5] if len(content) > 5 else 0
         return 1 <= count <= 4 and len(content) == 6 + 3 * count
     if marker == _SOS:
@@ -378,7 +378,7 @@ def read_frame(found: Sequence[Segment]) -> Frame | None:
             tables |= tables_in(segment.content) or {}
         elif segment.marker == _DQT:
             quantisers |= quantisers_in(segment.content) or {}
-    marker = next((s.marker for s in found if s.marker in _FRAMES), _SOF)
+    marker = next((s.marker for s in found if s.marker in FRAMES), _SOF)
     size, chosen, interval = _last(found, {marker}), _last(found, {_SOS}), _last(found, {_DRI})
     if not size or not chosen or not fits(marker, size) or not fits(_SOS, chosen):
         return None

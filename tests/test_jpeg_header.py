@@ -1,3 +1,4 @@
+import io
 import random
 import struct
 import time
@@ -6,13 +7,14 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from images import jpeg, jpeg_photo
+from PIL import Image
 
 from needfix.bench import right_share
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.edits import Evidence, apply_edits
 from needfix.formats import Outcome
 from needfix.formats.jpeg import read_frame, segments, write_segment
-from needfix.formats.jpeg_header import repair_header
+from needfix.formats.jpeg_header import _cost, repair_header
 from needfix.formats.jpeg_repair import repair
 
 EXIF = write_segment(0xE1, b"Exif\0\0" + bytes(range(200)) * 3)
@@ -180,3 +182,15 @@ def test_corrupted_files_open_again(seed):
     result = repair(damaged.data, time.monotonic() + 40, 2)
     assert right_share(data, result.data) > 0.95
     assert struct.unpack(">H", result.data[:2])[0] == 0xFFD8
+
+
+@pytest.mark.parametrize("size", [0, 1, 7, 8, 11])
+def test_segment_for_another_kind_of_coding(size):
+    """Its marker is among those of the frames, but it has a content of its own."""
+    data = photo()
+    place = segments(data)[0][1].offset
+    other = write_segment(0xCC, bytes(range(size)))
+    damaged = data[:place] + b"\x07\x99\x13" + other + data[place:]
+    fix = repair_header(damaged, time.monotonic() + 10)
+    assert fix.frame and (fix.frame.width, fix.frame.height) == Image.open(io.BytesIO(data)).size
+    assert _cost([(0xCC, bytes(range(size)))]) >= 1000

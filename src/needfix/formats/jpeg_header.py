@@ -14,6 +14,7 @@ from math import log
 from needfix.edits import Edit, Evidence, rewrite
 from needfix.formats.base import Region
 from needfix.formats.jpeg import (
+    FRAMES,
     START,
     Frame,
     Segment,
@@ -129,7 +130,7 @@ def _cost(found: Sequence[tuple[int, bytes]]) -> float:
             cost += (content[5] != 1) + (content[7] > 2)
         elif marker == _APP0 and len(content) == 14 and content[:4] not in _NAMES:
             cost += 5
-        elif marker not in _OPTIONAL and 0xC0 <= marker <= 0xCF:
+        elif marker in FRAMES:
             parts = [content[i : i + 3] for i in range(6, len(content), 3)]
             factors = [f for part in parts for f in (part[1] >> 4, part[1] & 15)]
             wrong = content[0] != 8 or not any(content[1:3]) or not any(content[3:5])
@@ -140,6 +141,8 @@ def _cost(found: Sequence[tuple[int, bytes]]) -> float:
             # The scan does not tell where in its last units the picture ends.
             sides = int.from_bytes(content[1:3]), int.from_bytes(content[3:5])
             cost += sum(0.1 for side in sides if side % 8 and side % 10)
+        elif 0xC0 <= marker <= 0xCF:
+            cost += _WRONG  # for a kind of coding that hardly any file uses
         elif marker == _SOS:
             cost += 10 * (content[-3:] != b"\x00\x3f\x00")
     return cost
