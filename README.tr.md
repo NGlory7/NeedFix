@@ -7,7 +7,7 @@ hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle 
 çözüldüğü bir CTF sorusundan geldi.
 
 **Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG ve JPEG
-dosyalarını onarır. Çok çöplü PNG'de hangi silmenin doğru olduğunu sana sorar.
+dosyalarını onarır. Çöp çoksa hangi silmenin doğru olduğunu sana sorar.
 
 ![Onarım ekranı: solda yarısı açılmış resim, sağda aday silmeler, altta baytlar](docs/images/ekran.jpg)
 
@@ -137,21 +137,33 @@ Bilinen sınırlar:
 
 ### Onarım ekranı
 
-`needfix ui DOSYA`, bir PNG dosyasının onarımını tarayıcıda açar. NeedFix önce kendi başına
-dener (en fazla 20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu satırı
-gösterir, sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
+`needfix ui DOSYA`, bir PNG veya JPEG dosyasının onarımını tarayıcıda açar. NeedFix önce kendi
+başına dener (en fazla 20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu
+yeri gösterir, sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
 
-- Resmin düzgün devam ettiği kareyi seç ve sil. Çok belirgin olanları NeedFix kendisi siler.
-- Bozulma aslında başka bir satırda başlıyorsa resimde o satıra tıkla, NeedFix orayı arar.
+- Resmin düzgün devam ettiği kareyi seç ve sil.
+- Bozulma aslında başka yerde başlıyorsa resimde oraya tıkla, NeedFix orayı arar.
 - Hiçbiri uymuyorsa baytları alttaki tablodan kendin seç.
 - Yanlış silmeyi geri al ya da resmin yanındaki işaretinden yerine koy.
 
-Son bir iki çöpü yine sağlama toplamı bulur ve sonucu kanıtlar. Geçmeli ve renk başına 16
-bitlik resimlerde aday çıkmaz, orada yalnızca elle silinir. Her iş klavyeyle de yapılabilir.
+PNG'de çok belirgin olanları NeedFix kendisi siler; son bir iki çöpü yine sağlama toplamı bulur
+ve sonucu kanıtlar. Geçmeli ve renk başına 16 bitlik resimlerde aday çıkmaz, orada yalnızca elle
+silinir.
+
+JPEG'de sonucu kanıtlayan bir şey yoktur. Çöpten sonra resim devam eder, ama birkaç blok kaymış
+ya da rengi değişmiştir. Tam bunun başladığı noktaya tıkla ve adayları, resmin şimdiki hâlini
+gösteren ilk kareyle karşılaştır. Kaç bloğun fazla ya da eksik olduğu sayfanın üstünde yazar.
+Sayı tutunca NeedFix hâlâ bozuk bir yer görüp görmediğini sorar, çünkü bunu yalnızca sen
+görebilirsin.
+
+![Ekranda bir JPEG: işaretli nokta ve resmin şimdiki hâlinin yanında adaylar](docs/images/ekran-jpeg.jpg)
+
+Her iş klavyeyle de yapılabilir.
 
 Ekran yalnızca senin bilgisayarında çalışır: hiçbir şeyi internete göndermez, dışarıdan bir
 şey yüklemez ve adresindeki gizli anahtar olmadan yanıt vermez. Özgün dosya değişmez; sonuç
-sen kaydedince `<ad>.fixed.png` olarak yazılır. Kapatmak için komut penceresinde Ctrl+C'ye bas.
+sen kaydedince `<ad>.fixed.png` ya da `<ad>.fixed.jpg` olarak yazılır. Kapatmak için komut
+penceresinde Ctrl+C'ye bas.
 
 `needfix scan DOSYA`, bir PNG dosyasında hangi parçaların, bir JPEG dosyasında hangi
 bölümlerin bozuk olduğunu ve dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
@@ -243,6 +255,19 @@ Kurulu programlardan alınan 275 sağlam JPEG'in hiçbiri değişmedi. Bu bozuk 
 çok 100 sn). Kurallar aynı kümelerdeki resimlerle seçildi, bu yüzden başka resimlerde daha
 düşük oran beklenmelidir. Çizgili ya da küçük yazılı çizimler fotoğraflardan kötü sonuç verir:
 tek çöplü birkaçı onarımdan sonra daha kötü göründü.
+
+Onarım ekranıyla daha çok dosya kurtulur. Bir taklit kullanıcı ilk bozuk görünen yeri kabaca,
+en çok üç kez gösterdi ve resmi en uzağa kadar düzelten adayı seçti (`tools/try_screen.py`,
+2026-12-24, seed 1, önce 20 saniye otomatik, dosya başına 5 işlem):
+
+| Dosyalar | Dosya başına çöp | Kendi başına doğru | Ekranla doğru | Dosya başına tıklama | Tıklamadan sonra bekleme |
+|---|---|---|---|---|---|
+| 20-500 KB'lık 12 JPEG | 3 | 27/36 | 34/36 | 0,8 | 2 sn |
+| Aynı dosyalar | 10 | 10/36 | 31/36 | 2,9 | 2 sn |
+| 700 piksellik 10 fotoğraf | 10 | 16/30 | 23/30 | 3,6 | 3 sn |
+
+Bu kullanıcı özgün resmi biliyordu. Sen bilmeyeceğin için daha düşük oran bekle. Kalan
+dosyaların çoğunda aynı satıra birkaç çöp düşmüştü.
 
 ### Ölçülen tanıma başarısı
 

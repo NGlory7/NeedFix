@@ -191,8 +191,16 @@ Görünüm, tıklanabilir bir maketle 2026-12-22'de onaylandı: [2026-12-22-need
 - Kullanıcı kararından sonra motor kalan belirsizleri yeniden dener.
 - Resimde bozulmanın başladığı satıra tıklanınca motor adayları orada arar (planla birlikte onaylandı).
 
+JPEG'de ekran şöyle değişir (2026-12-24'te planla birlikte onaylandı):
+
+- Resmin tamamı görünür; satıra değil, kaymanın ya da renk değişiminin başladığı noktaya tıklanır. Kareler o noktanın çevresini büyütür, ilk kare resmin şimdiki hâlidir.
+- Fazla bayt sayısı bilinmediği için üstte fazla ya da eksik blok sayısı yazar.
+- İlk denemesinden sonra motor kendiliğinden silmez, çünkü yanlış silmeyi yakalayacak bir sağlama toplamı yok.
+- Blok sayısı tutunca ekran "Resimde hâlâ bozuk bir yer var mı?" diye sorar; son sözü kullanıcı söyler.
+
 Uygulama sırasında öğrenilenler:
 
+- JPEG'de çöpler birbirinden bağımsız çözülür, bu yüzden ekran PNG'dekinden daha etkilidir. Aynı satırda birkaç çöp varsa doğru silmeyi yalnızca noktanın hemen arkasındaki 16 bloğa bakan ayrı bir arama bulur.
 - İkiz silmeler (birkaç bayt kaymış, resimde aynı görünen) en sonda CRC ile seçilir. Birbirine yakın iki çöpün yerine yapılmış tek bir kaba silme de en sonda CRC'nin bulduğu iki kesin parçayla değiştirilir.
 - Küçük bir parçada CRC rastlantıyla da tutabilir. Bir çözüm ancak arkasındaki sağlam veri de açılıyorsa kabul edilir, kullanıcı onu geri alabilir.
 - Birbirine birkaç yüz bayttan yakın iki çöp, resme bakarak çoğu zaman bulunamıyor. Denenen "iki adım ileri bakma" yanlış silmelere yol açtığı için alınmadı. Denenmemiş bir fikir: zlib verisi 10-30 KB'lık bloklardan oluşur ve her bloğun başı tanınabilir. Böylece çözülemeyen bir yerin arkasından devam edilip orası en sona bırakılabilir.

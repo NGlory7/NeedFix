@@ -7,7 +7,7 @@ what kind of file it is, finds the damage and repairs it. The idea comes from a 
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
 **Status:** early development. NeedFix repairs PNG and JPEG files with a damaged header and
-junk inside. In PNG files with much junk, it asks you which deletion is right.
+junk inside. Where there is too much junk, it asks you which deletion is right.
 
 ![The repair screen: a half unpacked picture, deletions to choose from, and the bytes](docs/images/ekran.jpg)
 
@@ -143,23 +143,33 @@ Known limits:
 
 ### The repair screen
 
-`needfix ui FILE` opens the repair of a PNG file in the browser. NeedFix first tries alone,
-for up to 20 seconds (`--budget`). For every piece of junk that is left it shows the row
-where the picture breaks, offers a few deletions together with their results, and asks:
+`needfix ui FILE` opens the repair of a PNG or JPEG file in the browser. NeedFix first tries
+alone, for up to 20 seconds (`--budget`). For every piece of junk that is left it shows where
+the picture breaks, offers a few deletions together with their results, and asks:
 
-- Choose the one where the picture goes on properly. NeedFix deletes clear cases itself.
-- If the picture breaks at another row, click that row, and NeedFix searches there.
+- Choose the one where the picture goes on properly.
+- If the picture breaks somewhere else, click there, and NeedFix searches around that place.
 - If nothing fits, choose the bytes yourself in the table below.
 - Undo a wrong deletion, or put it back with its mark beside the picture.
 
-The checksum still finds the last one or two pieces and proves the result. For interlaced
-pictures and 16 bits per colour there are no suggestions, only the choice by hand.
+In a PNG file, NeedFix deletes clear cases itself, and the checksum finds the last one or two
+pieces and proves the result. For interlaced pictures and 16 bits per colour there are no
+suggestions, only the choice by hand.
+
+In a JPEG file nothing proves the result. Behind a piece of junk the picture goes on, but it
+has moved by a few squares or its colours are off. Click exactly where that begins, and
+compare the choices with the first tile, which shows the picture as it is now. The top of the
+page tells how many squares are too many or missing. When their number is right, NeedFix asks
+whether anything still looks wrong, because only you can see that.
+
+![A JPEG file on the screen: the marked spot, and the choices next to the picture as it is](docs/images/ekran-jpeg.jpg)
+
 Everything can be done with the keyboard.
 
 The screen runs on your computer only: it sends nothing to the internet, loads nothing from
 elsewhere, and does not answer without the secret key in its address. The input file stays
-as it is; the result is written to `<name>.fixed.png` when you save it. Ctrl+C in the
-terminal closes the screen.
+as it is; the result is written to `<name>.fixed.png` or `<name>.fixed.jpg` when you save it.
+Ctrl+C in the terminal closes the screen.
 
 `needfix scan FILE` shows which chunks of a PNG file or segments of a JPEG file are damaged
 and, where the file reveals it, how many bytes too many they hold:
@@ -254,6 +264,20 @@ damaged files ended with `AÇILIYOR`, the picture was right in 116 of 122 cases 
 process, up to 100 s). The rules were chosen with pictures from the same sets, so expect less
 on others. Drawings with stripes or small text do worse than photos: with one piece of junk, a
 few of them looked worse after the repair.
+
+On the repair screen, more of them can be saved. A simulated person pointed roughly at the
+first place that looked wrong, at most three times, and took the choice with which the picture
+was right for the longest stretch (`tools/try_screen.py`, 2026-12-24, seed 1, 20 seconds
+alone, 5 processes for each file):
+
+| Files | Insertions per file | Nearly right alone | With the screen | Clicks per file | Wait after a click |
+|---|---|---|---|---|---|
+| 12 JPEG files of 20-500 KB | 3 | 27/36 | 34/36 | 0.8 | 2 s |
+| The same files | 10 | 10/36 | 31/36 | 2.9 | 2 s |
+| 10 photos of 700 pixels | 10 | 16/30 | 23/30 | 3.6 | 3 s |
+
+This person knew the original picture. You do not, so expect less. Most of the files that were
+left had several pieces of junk within one row.
 
 ### Measured recognition
 
