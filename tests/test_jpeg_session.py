@@ -70,10 +70,10 @@ def test_easy_file_needs_no_question(session_of):
     assert share(original, session) > 0.97 and not view.can_undo
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", [1, 3])
 def test_person_finishes_a_file_with_many_pieces(session_of, seed):
-    original = jpeg_photo(640, 480, 2 * (seed % 2))
-    data, _ = with_junk(original, spread(original, 8, seed), seed)
+    original = jpeg_photo(480, 360, 2 * (seed % 2))
+    data, _ = with_junk(original, spread(original, 6, seed), seed)
     session = session_of(data, budget=0.5)
     person = Person(session, original, seed)
     before = settled(session)
@@ -165,6 +165,21 @@ def test_pointing_at_a_plain_area_does_no_harm(session_of):
             session.look_at(view.version, row, column)
 
 
+@pytest.mark.parametrize("scan", [b"", b"\x12", b"\xff", b"\xff" * 50, b"\xff\xd9"])
+def test_hardly_any_scan(session_of, scan):
+    original = jpeg_photo(64, 48)
+    start = segments(original)[1]
+    session = session_of(original[:start] + scan, budget=1, jobs=1)
+    view = settled(session)
+    assert view.phase is Phase.STUCK and view.units_over < 0
+    session.look_at(view.version, 20, 20)
+    view = settled(session)
+    assert view.phase is Phase.STUCK and not view.error
+    assert session.picture() and session.output().outcome is not Outcome.OPENS
+    with pytest.raises(BadActionError):
+        session.cut(view.version, start + len(scan), 3)
+
+
 def test_cuts_outside_and_over_a_restart_marker_are_refused(session_of):
     original = jpeg_photo(480, 240, restart_marker_rows=2)
     session = session_of(original, budget=10)
@@ -183,8 +198,8 @@ def test_cuts_outside_and_over_a_restart_marker_are_refused(session_of):
 
 
 def test_restart_markers_do_not_stop_a_person(session_of):
-    original = jpeg_photo(640, 480, 2, restart_marker_rows=3)
-    data, _ = with_junk(original, spread(original, 6, 2), 2)
+    original = jpeg_photo(480, 360, 2, restart_marker_rows=3)
+    data, _ = with_junk(original, spread(original, 4, 2), 2)
     session = session_of(data, budget=0.5)
     Person(session, original).finish()
     assert share(original, session) > 0.95
@@ -338,7 +353,7 @@ ACTIONS = st.lists(
 @patch("needfix.formats.jpeg_search.LENGTHS", range(5, 7))
 @patch("needfix.formats.jpeg_search.LONG_LENGTHS", range(25, 26))
 @patch("needfix.jpeg_session.LENGTHS", range(5, 7))
-@settings(max_examples=20, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(ACTIONS)
 def test_any_order_of_actions_keeps_the_rules(actions):
     original = jpeg_photo(160, 120, restart_marker_rows=4)

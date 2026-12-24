@@ -206,12 +206,15 @@ class JpegSession(Session[_State]):
             cuts.append(Cut(*puzzle.in_file(*deletion), owner, False, row))
         if state.unit is not None:
             row, column = state.unit // frame.across * high, state.unit % frame.across * wide
-            byte = min(self._byte_of(state, puzzle, state.unit), len(puzzle.clean.data) - 1)
+            last = len(puzzle.clean.data) - 1
+            byte = min(self._byte_of(state, puzzle, state.unit), last)
+            # An empty scan has no bytes at all.
+            at = puzzle.in_file(byte, 1)[0] if last >= 0 else puzzle.region.offset
             view = replace(
                 view,
                 broken_row=row,
                 broken_column=column,
-                broken_at=puzzle.in_file(byte, 1)[0],
+                broken_at=at,
                 zoom=self._zoom(row, column, (frame.width, frame.height), frame.unit),
             )
         pieces = [self._piece(state.deletions, choice) for choice in state.choices]

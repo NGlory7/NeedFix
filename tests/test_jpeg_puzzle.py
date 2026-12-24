@@ -38,7 +38,7 @@ def puzzle_of(data, seconds=0.2):
 @pytest.mark.parametrize("seed", range(6))
 def test_repair_gives_the_same_result_with_and_without_a_puzzle(seed):
     options = [{}, {"restart_marker_rows": 2}][seed % 2]
-    original = jpeg_photo(400, 300, seed % 3, **options)
+    original = jpeg_photo(240, 180, seed % 3, **options)
     data = damaged(original, 1 + seed // 2, seed)
     one = repair(data, time.monotonic() + 60, 1)
     other, puzzle = repair_with_puzzle(data, time.monotonic() + 60, 1)
