@@ -23,6 +23,7 @@ from needfix.formats.jpeg_header import repair_header
 from needfix.formats.jpeg_scan import Layout, Overview, Unstuffed, overview, unstuffed
 from needfix.formats.jpeg_search import (
     LENGTHS,
+    LONG_LENGTHS,
     Case,
     Finding,
     Judge,
@@ -36,8 +37,6 @@ from needfix.formats.jpeg_search import (
 from needfix.workers import Check, Team, go_on
 
 _BATCH = 2  # spots for every process before the best findings are used
-_LONG = range(LENGTHS.stop, 73)
-"""Several pieces close together look like one long piece."""
 _FEW_SPOTS = 12
 _BETTER = 300.0
 """How much better than an earlier deletion another one has to be to replace it."""
@@ -203,7 +202,7 @@ class _ScanSearch:
             return True
         self._check()
         clearest = places[:_FEW_SPOTS]
-        if self._delete(self._findings(team, [_Task(spot, _LONG) for spot in clearest])):
+        if self._delete(self._findings(team, [_Task(spot, LONG_LENGTHS) for spot in clearest])):
             return True
         return self._revise(team) or self._delete_last(team, places)
 

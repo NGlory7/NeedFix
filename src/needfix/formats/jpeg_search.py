@@ -23,10 +23,13 @@ from needfix.formats.jpeg_strips import Stretch, Strips, bits
 from needfix.workers import Check, go_on
 
 LENGTHS = range(1, 25)
+LONG_LENGTHS = range(LENGTHS.stop, 73)
+"""Several pieces close together look like one long piece."""
 _LOOK_BACK, _LOOK_AHEAD = 300, 110
 """How many bytes around the first unit that does not fit may hold the junk."""
 _LONGEST_LOOK = 800
 _UNITS_BACK, _UNITS_AHEAD = 8, 3
+_STEPS_BACK = 4
 _WIDEST = 400
 """So many units behind the first damaged one are enough to compare."""
 _DOUBT = 100.0
@@ -128,6 +131,18 @@ class Finding:
     def like_an_edge(self) -> bool:
         """Whether an edge in the picture from the left to the right may look like this."""
         return self.first_row or self.row_starts
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """A deletion that a person can choose."""
+
+    offset: int
+    length: int
+    gain: float
+    """How much better the picture fits then."""
+    shift: float | None
+    """How many units fewer the scan has then, or None if that is not certain."""
 
 
 class Case(Enum):
@@ -247,6 +262,37 @@ def spot_at(view: Overview, place: int, scales: Scales) -> Spot | None:
         return None
     # The row below has to be seen as well.
     return _spot(view, scales, Alarm(0.0, unit, unit, unit, unit + _AROUND))
+
+
+def around(view: Overview, unit: int, scales: Scales) -> list[tuple[Spot, range]]:
+    """Where to look for the junk if the picture goes wrong at a unit, and for which lengths.
+
+    The likeliest places come first. In plain areas nothing is to be seen at first, so the junk
+    may be much further in front.
+    """
+    last = min(len(view.positions) // view.layout.kinds, view.layout.units) - 1
+    if last < 0:
+        return []
+    unit = max(0, min(unit, last))
+    here = _spot(view, scales, Alarm(0.0, unit, unit, unit, min(unit + _UNITS_AHEAD + 1, last)))
+    part_start, part_end = view.part_of(unit)[1:3]
+    in_front: list[tuple[Spot, range]] = []
+    spot = here
+    while len(in_front) < _STEPS_BACK and spot.first > part_start:
+        before = beside(view, spot, False)
+        if before is None or before.first >= spot.first:
+            break
+        in_front.append((before, LENGTHS))
+        spot = before
+    behind = beside(view, here, True)
+    inside = behind is not None and here.first < behind.first < part_end
+    return [
+        (here, LENGTHS),
+        *in_front[:1],
+        (here, LONG_LENGTHS),
+        *([(behind, LENGTHS)] if behind and inside else []),
+        *in_front[1:],
+    ]
 
 
 def spots(view: Overview, shift: int | None = None, check: Check = go_on) -> list[Spot]:
@@ -370,6 +416,47 @@ class Judge:
         With a shift, only deletions count that take so many units away. The picture is
         compared with the one without a deletion, or with the one that has another `instead`.
         """
+        rated = self._rate(spot, lengths, shift, instead)
+        if rated is None:
+            return None
+        search, marks, seams_before = rated
+        best = max(marks, key=lambda mark: mark.before - mark.after)
+        unit = best.guess.index // self._layout.kinds
+        around = slice(max(0, unit - 1), unit + _AROUND)
+        return Finding(
+            spot.offset + best.guess.offset,
+            best.guess.length,
+            best.before,
+            best.after,
+            sum(seams_before[around]),
+            sum(best.seams[around]),
+            search.shift(best.guess),
+            spot.first + unit < self._layout.across,
+            self._is_row_start(spot.first + unit),
+        )
+
+    def choices(self, spot: Spot, lengths: range = LENGTHS, most: int = 6) -> list[Choice]:
+        """The best deletions at a spot that lead to different pictures, the best one first."""
+        rated = self._rate(spot, lengths, None, None)
+        if rated is None:
+            return []
+        search, marks, _ = rated
+        marks.sort(key=lambda mark: mark.after - mark.before)
+        ways: dict[object, Choice] = {}
+        for mark in marks:
+            guess, gain = mark.guess, mark.before - mark.after
+            choice = Choice(spot.offset + guess.offset, guess.length, gain, search.shift(guess))
+            ways.setdefault(search.way(guess), choice)
+        return list(ways.values())[:most]
+
+    def _rate(
+        self,
+        spot: Spot,
+        lengths: range,
+        shift: float | None,
+        instead: tuple[int, int] | None,
+    ) -> tuple["_Search", list["_Mark"], list[float]] | None:
+        """Every deletion worth a look, and how broken the units are without any."""
         least = max(0, spot.visible - spot.first) + _LEAST_UNITS
         nothing_above = min(spot.lead, self._layout.across) >= spot.units
         if spot.units < least + _LEAST_UNITS or nothing_above:
@@ -399,9 +486,9 @@ class Judge:
             before = ratings.pop()[: plain.units] + before[plain.units :]
             seams_before = seams.pop()[: plain.units] + seams_before[plain.units :]
         # Other junk may follow within the row. So the best part of the row counts.
-        best = None
         limits = list(accumulate(before))
-        for number, (row, rating) in enumerate(zip(rows, ratings, strict=False)):
+        marks = []
+        for guess, row, rating, seam in zip(guesses, rows, ratings, seams, strict=False):
             sums = list(accumulate(rating[: row.units]))
             first = least - 1
             if instead:  # two deletions have to be compared as a whole
@@ -409,28 +496,12 @@ class Judge:
                 first = spot.units - 1
             # In a smooth picture it is hard to see how far the units have to move. But if
             # this is the last piece of junk, it is known.
-            shift = search.shift(guesses[number])
-            if shift is None or abs(shift - spot.surplus) >= _SAME_SHIFT:
+            moved = search.shift(guess)
+            if moved is None or abs(moved - spot.surplus) >= _SAME_SHIFT:
                 sums = [rating + _DOUBT for rating in sums]
-            for unit in range(first, len(sums)):
-                if best is None or limits[unit] - sums[unit] > best[0]:
-                    best = limits[unit] - sums[unit], number, unit + 1, limits[unit], sums[unit]
-        assert best is not None
-        _, number, units, without, with_it = best
-        guess = guesses[number]
-        unit = guess.index // self._layout.kinds
-        around = slice(max(0, unit - 1), unit + _AROUND)
-        return Finding(
-            spot.offset + guess.offset,
-            guess.length,
-            without,
-            with_it,
-            sum(seams_before[around]),
-            sum(seams[number][around]),
-            search.shift(guess),
-            spot.first + unit < self._layout.across,
-            self._is_row_start(spot.first + unit),
-        )
+            unit = max(range(first, len(sums)), key=lambda unit: limits[unit] - sums[unit])
+            marks.append(_Mark(guess, limits[unit], sums[unit], seam))
+        return search, marks, seams_before
 
     def _is_row_start(self, unit: int) -> bool:
         across = self._layout.across
@@ -619,6 +690,17 @@ class _Guess:
     """The blocks around the deletion, up to the first one behind it."""
 
 
+@dataclass(frozen=True, slots=True)
+class _Mark:
+    """How badly the picture fits without and with a deletion."""
+
+    guess: _Guess
+    before: float
+    after: float
+    seams: list[float]
+    """How badly every unit fits to the one on its left with the deletion."""
+
+
 class _Search:
     """All deletions at a spot, rated by the mean colours of the blocks."""
 
@@ -709,12 +791,12 @@ class _Search:
 
     def alike(self, known: _Guess) -> list[_Guess]:
         """Other deletions with the same picture behind them."""
-        way = self._way(known)
-        same = [guess for guess in self._all(LENGTHS) if self._way(guess) == way]
+        way = self.way(known)
+        same = [guess for guess in self._all(LENGTHS) if self.way(guess) == way]
         same.sort(key=lambda guess: (guess.cost + guess.path.costs[-1], guess.offset))
         return same[:_MOST_PICTURES]
 
-    def _way(self, guess: _Guess) -> object:
+    def way(self, guess: _Guess) -> object:
         """What is equal if two deletions lead to the same blocks and colours."""
         path = guess.path
         if path.joins < 0:
@@ -770,7 +852,7 @@ class _Search:
             if shift is not None and not self._moves_by(guess, shift):
                 continue
             cost = guess.cost + guess.path.costs[-1]
-            ways.setdefault(self._way(guess), []).append((cost, number))
+            ways.setdefault(self.way(guess), []).append((cost, number))
         few = [found[n] for way in ways.values() for _, n in sorted(way)[:_SAME_WAY]]
         costs = self._costs(few)
         order = sorted(range(len(few)), key=lambda n: (costs[n], few[n].offset, few[n].length))
