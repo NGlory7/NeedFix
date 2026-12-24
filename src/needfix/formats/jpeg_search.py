@@ -10,6 +10,7 @@ from array import array
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from itertools import accumulate
 from math import log2
 from statistics import median
@@ -59,8 +60,10 @@ _MORE_BLOCKS = 200
 _LEAST_GAIN, _CERTAIN_GAIN, _OBVIOUS_GAIN = 800.0, 1500.0, 4000.0
 """How much better the picture has to fit, if the file shows other damage too, if it does not,
 and if the case is so clear that the number of units does not matter."""
-_CERTAIN_BREAKS, _OBVIOUS_BREAKS = 250.0, 1500.0
+_FEW_BREAKS, _CERTAIN_BREAKS = 100.0, 250.0
+_MANY_BREAKS, _OBVIOUS_BREAKS = 1000.0, 1500.0
 _NEAR_ROW_START = 6
+_MOVED_ROW = 3
 _AROUND = 8  # units behind a deletion that may be broken
 
 
@@ -121,39 +124,68 @@ class Finding:
     row_starts: bool
     """Whether a row starts close to the deletion."""
 
+    @property
+    def like_an_edge(self) -> bool:
+        """Whether an edge in the picture from the left to the right may look like this."""
+        return self.first_row or self.row_starts
 
-def accepted(finding: Finding, suspicious: bool) -> bool:
+
+class Case(Enum):
+    """What is known about a scan. It tells how clear a deletion has to be."""
+
+    HEALTHY = auto()
+    """Nothing seems to be wrong."""
+    SOLVED = auto()
+    """Junk was found, and without it the scan has the right number of units."""
+    DAMAGED = auto()
+    MISLEADING = auto()
+    """The scan is damaged, but less clear deletions have only made it worse."""
+
+
+def accepted(finding: Finding, case: Case, surplus: float = 0.0) -> bool:
     """Whether the deletion makes the picture so much better that it has to be right.
 
     Where the picture changes from one row to the next, deleting something can hide that.
     But junk also leaves broken blocks that do not fit to each other, and they are gone
-    without it. Deleting anything else leaves such blocks.
+    without it. `surplus` is the number of units that the scan has too many.
     """
     gain = finding.before - finding.after
     left = finding.after / max(1.0, finding.before)
     broken = finding.breaks_after / max(1.0, finding.breaks_before)
-    if suspicious and finding.first_row:
+    mended = finding.breaks_before - finding.breaks_after
+    if case is Case.HEALTHY:
+        return not finding.first_row and _is_certain(finding, gain, left, broken)
+    if case is Case.SOLVED:
+        unclear = finding.like_an_edge and (broken > 0.4 or mended < _CERTAIN_BREAKS)
+        if finding.shift != 0 or unclear or left > 0.75:
+            return False
+    apart = float("inf") if finding.shift is None else abs(surplus - finding.shift)
+    if mended < _FEW_BREAKS and apart > abs(surplus):
+        return False
+    if case is Case.MISLEADING and mended < _MANY_BREAKS and apart >= abs(surplus):
+        return False
+    if finding.first_row:
         # Little can be compared there, so it has to be very clear.
         return gain >= 2500 and left <= 0.5 and (broken <= 0.5 or gain >= 6000)
-    if suspicious:
-        if left <= 0.45:
-            return gain >= _LEAST_GAIN and broken <= 1.2
-        clear = gain >= 2500 or (gain >= 1500 and finding.breaks_before >= 250)
-        return clear and left <= 0.77 and broken <= 0.85
-    # Many pictures have an edge from the left to the right. It looks like a wrong colour from
-    # the start of a row on.
-    if finding.first_row or (finding.row_starts and finding.shift == 0):
-        return False
+    if left <= 0.45:
+        return gain >= _LEAST_GAIN and broken <= 1.2
+    clear = gain >= 2500 or (gain >= 1500 and finding.breaks_before >= 250)
+    return clear and left <= 0.77 and broken <= 0.85
+
+
+def _is_certain(finding: Finding, gain: float, left: float, broken: float) -> bool:
+    """Whether a deletion is right even if nothing else in the file seems to be wrong."""
     obvious = gain >= _OBVIOUS_GAIN and finding.breaks_before >= _OBVIOUS_BREAKS
     if obvious and left <= 0.5 and broken <= 0.5:
         return True
-    # In a file without other damage, one deletion has to leave the right number of units.
+    # One deletion has to leave the right number of units. Many pictures have an edge from the
+    # left to the right, which looks like a wrong colour from the start of a row on.
     return (
         finding.shift == 0
         and gain >= _CERTAIN_GAIN
         and finding.breaks_before >= _CERTAIN_BREAKS
-        and left <= 0.65
-        and broken <= 0.7
+        and left <= 0.6
+        and broken <= (0.4 if finding.row_starts else 0.7)
     )
 
 
@@ -496,6 +528,13 @@ class Judge:
                     _part(tops, shift, width),
                     _part(bottoms, 0, width - shift),
                 )
+        # What is on the left of the first unit in a row is at the other end of the picture.
+        # Junk further in front may have moved the start of the row.
+        moved = max(-_MOVED_ROW, min(_MOVED_ROW, round(spot.surplus)))
+        for start in range(min(0, moved), max(0, moved) + 1):
+            for unit in range((start - spot.first) % across, units, across):
+                for seam in seams:
+                    seam[unit] = 0.0
         for rating, seam in zip(ratings, seams, strict=True):
             rating[:] = [a + b for a, b in zip(rating, seam, strict=True)]
         return ratings, seams

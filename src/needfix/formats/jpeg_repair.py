@@ -7,7 +7,7 @@ its scan has exactly the blocks that the picture needs.
 import io
 import time
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -23,6 +23,7 @@ from needfix.formats.jpeg_header import repair_header
 from needfix.formats.jpeg_scan import Layout, Overview, Unstuffed, overview, unstuffed
 from needfix.formats.jpeg_search import (
     LENGTHS,
+    Case,
     Finding,
     Judge,
     Spot,
@@ -43,6 +44,8 @@ _BETTER = 300.0
 _DOUBTFUL_GAIN = 800.0
 _SAME_PLACE = 200  # bytes
 _FAR_APART = 1000  # bytes
+_NEAR = 100  # bytes
+_MOST_EDITS = 100_000
 _MANY = 3
 """So many deletions show that a scan is damaged, even if some are still missing."""
 _ANY_GAIN, _ANY_SHARE = 300.0, 0.9
@@ -103,54 +106,88 @@ class _ScanSearch:
         jobs: int,
         check: Check,
         damaged: bool,
+        bare: Sequence[int],
     ) -> None:
         self._first_view = self._view = view
-        self._suspicious = not view.healthy
-        self._looked_healthy = not self._suspicious
-        self._damaged = damaged
         self._jobs = jobs
         self._check = check
+        self._damaged = damaged
+        self._bare = bare
         self._deletions: Deletions = ()
         self._known: dict[object, Finding | None] = {}
         self._doubts: Deletions = ()
+        self._doubtful = False
+        """Whether many places look damaged, although the number of units is right."""
+        self._misled = False
+        """Whether the first search has made the scan worse."""
 
     def run(self) -> ScanRepair:
         in_time = True
+        looked_healthy = self._case is Case.HEALTHY
         with Team(_look, _Judges(self._view.layout.frame), self._jobs) as team:
             try:
-                while self._round(team):
-                    self._check()
+                self._search(team)
+                if self._is_worse():
+                    self._start_again()
+                    self._misled = True
+                    self._search(team)
                 self._find_exact_places(team)
             except _TimeUpError:
                 in_time = False
-        few = len(self._deletions) < _MANY
-        if self._looked_healthy and few and not self._view.healthy:
+        if self._is_worse():
+            self._start_again()
+        few = len(self._deletions) < _MANY or not self._damaged
+        if looked_healthy and few and not self._view.healthy:
             # Whatever seemed to be wrong was not. A healthy picture must not be harmed.
-            return ScanRepair((), self._first_view, in_time, ())
+            return ScanRepair((), self._first_view, in_time, self._deletions)
         return ScanRepair(self._deletions, self._view, in_time, self._doubts)
+
+    def _search(self, team: _Looking) -> None:
+        while self._round(team):
+            self._check()
+
+    def _is_worse(self) -> bool:
+        """Whether the deletions have only led away from the right number of units."""
+        first, now = self._first_view, self._view
+        further = abs(now.surplus) > abs(first.surplus)
+        return further and len(now.impossible) >= len(first.impossible)
+
+    def _start_again(self) -> None:
+        self._deletions, self._view = (), self._first_view
+        self._doubts, self._doubtful = (), False
+
+    @property
+    def _case(self) -> Case:
+        if self._doubtful or not self._view.healthy or self._bare_places():
+            return Case.MISLEADING if self._misled else Case.DAMAGED
+        return Case.SOLVED if self._deletions else Case.HEALTHY
 
     def _round(self, team: _Looking) -> bool:
         """Look into the clearest spots until something can be deleted."""
-        places = spots(self._view, check=self._check)
+        case = self._case
+        places = [*self._bare_spots(), *spots(self._view, check=self._check)]
         doubtful = []
+        doubts = []
         size = _BATCH * self._jobs
         for first in range(0, len(places), size):
             batch = places[first : first + size]
             found = self._findings(team, [_Task(spot) for spot in batch])
             if self._delete(found):
                 return True
-            if not self._suspicious:
-                for finding in found:
-                    if finding and accepted(finding, suspicious=True):
-                        self._doubts = joined(self._doubts, finding.offset, finding.length)
+            doubts += [f for f in found if f and accepted(f, Case.DAMAGED)]
             for spot, finding in zip(batch, found, strict=True):
                 if finding and finding.before - finding.after >= _DOUBTFUL_GAIN:
                     doubtful.append(spot)
 
-        if not self._suspicious:
-            # The shifts of several pieces may add up to nothing by chance.
-            self._suspicious = self._has_enough_doubts()
-            return self._suspicious
+        if case in (Case.HEALTHY, Case.SOLVED):
+            for finding in doubts:
+                self._doubts = joined(self._doubts, finding.offset, finding.length)
+            # The shifts of several pieces may add up to nothing by chance. But some healthy
+            # pictures have doubtful places as well, so something else has to be damaged.
+            clear = [finding.offset for finding in doubts if not finding.like_an_edge]
+            known = self._damaged or case is Case.SOLVED
+            self._doubtful = known and _far_apart(clear) >= _MANY
+            return self._doubtful or (known and self._delete_together(doubts))
         self._check()
         # Something does not fit there, but nothing in that part of the scan is to blame.
         around = [
@@ -165,10 +202,19 @@ class _ScanSearch:
         clearest = places[:_FEW_SPOTS]
         if self._delete(self._findings(team, [_Task(spot, _LONG) for spot in clearest])):
             return True
-        if self._revise(team):
-            return True
-        # If only one piece is left, it is known how many units it has added. The same holds
-        # for every part between two restart markers.
+        return self._revise(team) or self._delete_last(team, places)
+
+    def _delete_together(self, doubts: list[Finding]) -> bool:
+        """Delete what does no harm to the number of units only if all of it is deleted."""
+        chosen = self._apart([finding for finding in doubts if not finding.like_an_edge])
+        together = len(chosen) > 1 and self._without(chosen)[1].healthy
+        return together and self._delete(chosen, sure=True)
+
+    def _delete_last(self, team: _Looking, places: list[Spot]) -> bool:
+        """If only one piece is left, it is known how many units it has added.
+
+        The same holds for every part between two restart markers.
+        """
         single = len(self._view.starts) == 1
         surplus = self._view.surplus
         if single and surplus and surplus == int(surplus):
@@ -178,29 +224,37 @@ class _ScanSearch:
             finding
             for finding in self._findings(team, known)
             if finding
-            and finding.before - finding.after >= _ANY_GAIN
+            and _gain(finding) >= _ANY_GAIN
             and finding.after <= _ANY_SHARE * finding.before
         ]
-        good.sort(key=_gain)
-        return self._delete(good[-1:] if single else good, sure=True)
+        good.sort(key=_gain, reverse=True)
+        if not single:
+            return self._delete(good, sure=True)
+        # That proves little. So nothing else may be wrong in the scan then.
+        best = next((f for f in good if self._without([f])[1].healthy), None)
+        return self._delete([best], sure=True)
 
-    def _has_enough_doubts(self) -> bool:
-        """Whether doubtful places show that a scan is damaged that looks healthy.
+    def _bare_places(self) -> list[int]:
+        """Where an FF without a 00 shows that there is still junk."""
+        return [place for place in self._bare if not _is_near(place, self._deletions)]
 
-        A few healthy pictures have such places, too. So something else has to be damaged.
-        """
-        if not self._damaged:
-            return False
-        apart = 0
-        last = -_FAR_APART
-        for offset, _ in self._doubts:
-            if offset - last >= _FAR_APART:
-                apart += 1
-                last = offset
-        return apart >= _MANY
+    def _bare_spots(self) -> list[Spot]:
+        left = self._bare_places()[:_FEW_SPOTS]
+        scales = usual_differences(self._view) if left else None
+        found = (
+            spot_at(self._view, place_after(place, self._deletions), scales)
+            for place in left
+            if scales
+        )
+        return [spot for spot in found if spot]
 
     def _revise(self, team: _Looking) -> bool:
         """Put every piece back and look again, now that the junk around it is gone."""
+        for piece in self._deletions if not self._view.healthy else ():
+            others, view = self._without_deletion(piece)
+            if view.healthy:  # this one was wrong
+                self._deletions, self._view = others, view
+                return True
         put_back = self._put_back()
         tasks = [_Task(spot, instead=place) for spot, place, _ in put_back]
         better = [
@@ -276,25 +330,56 @@ class _ScanSearch:
 
     def _delete(self, findings: Iterable[Finding | None], sure: bool = False) -> bool:
         """Delete the best findings that have nothing to do with each other, if any are good."""
-        good = [f for f in findings if f and (sure or accepted(f, self._suspicious))]
+        view = self._view
+        case = self._case
+        good = [f for f in findings if f and (sure or accepted(f, case, view.surplus))]
         if not good:
             return False
+        chosen = self._apart(good)
+        best = self._without(chosen)
+        if len(chosen) > 1 and not best[1].healthy:
+            # If one of them is enough, the others only hide something that is in the picture.
+            alone = (self._without([f]) for f in chosen if f.shift == view.surplus)
+            best = next((one for one in alone if one[1].healthy), best)
+        self._deletions, self._view = best
+        self._doubts = ()
+        return True
+
+    def _apart(self, findings: list[Finding]) -> list[Finding]:
+        """The best findings that are so far from each other that each is right on its own."""
         view = self._view
         row = len(view.data) * view.layout.across // max(1, view.layout.units)
         chosen: list[Finding] = []
-        for finding in sorted(good, key=_gain, reverse=True):
+        for finding in sorted(findings, key=_gain, reverse=True):
             if all(abs(finding.offset - other.offset) > 2 * row + 1000 for other in chosen):
                 chosen.append(finding)
-        before = self._deletions
+        return chosen
+
+    def _without(self, findings: list[Finding]) -> tuple[Deletions, Overview]:
+        """The deletions and the scan with these findings deleted, too."""
+        deletions, view = self._deletions, self._view
         # The last one comes first, so that the places of the others stay the same.
-        for finding in sorted(chosen, key=lambda f: f.offset, reverse=True):
-            start = with_removed(finding.offset, before)
-            end = with_removed(finding.offset + finding.length - 1, before) + 1
-            self._deletions = joined(self._deletions, start, end - start)
-            self._view = self._view.changed(finding.offset, finding.length)
-        self._suspicious = True
-        self._doubts = ()
-        return True
+        for finding in sorted(findings, key=lambda f: f.offset, reverse=True):
+            start = with_removed(finding.offset, self._deletions)
+            end = with_removed(finding.offset + finding.length - 1, self._deletions) + 1
+            deletions = joined(deletions, start, end - start)
+            view = view.changed(finding.offset, finding.length)
+        return deletions, view
+
+
+def _far_apart(offsets: Iterable[int]) -> int:
+    """How many of some places are not close to each other."""
+    count, last = 0, -_FAR_APART
+    for offset in sorted(offsets):
+        if offset - last >= _FAR_APART:
+            count += 1
+            last = offset
+    return count
+
+
+def _is_near(place: int, deletions: Deletions) -> bool:
+    """Whether a deletion has most likely removed the junk at this place."""
+    return any(offset - _NEAR <= place < offset + length + _NEAR for offset, length in deletions)
 
 
 def _gain(finding: Finding) -> float:
@@ -330,13 +415,16 @@ def _until(deadline: float) -> Check:
     return check
 
 
-def repair_scan(view: Overview, deadline: float, jobs: int, damaged: bool = False) -> ScanRepair:
+def repair_scan(
+    view: Overview, deadline: float, jobs: int, damaged: bool = False, bare: Sequence[int] = ()
+) -> ScanRepair:
     """Delete the junk in a scan as far as it is found until the deadline.
 
-    `damaged` tells that something else in the file is damaged.
+    `damaged` tells that something else in the file is damaged, and `bare` where the scan
+    has an FF that no healthy one has.
     """
     check = _until(deadline)
-    return _ScanSearch(view, jobs, check, damaged).run()
+    return _ScanSearch(view, jobs, check, damaged, bare).run()
 
 
 # --- the whole file ----------------------------------------------------------
@@ -399,7 +487,8 @@ def rate(data: bytes, check: Check = go_on) -> Outcome:
 
 def _scan_edits(raw: bytes, clean: Unstuffed, deletions: Deletions) -> list[Edit]:
     """The edits in the scan as it is in the file, where 00 follows every FF."""
-    edits, gone = [], bytearray(len(raw) + 1)
+    edits: list[Edit] = []
+    gone = bytearray(len(raw) + 1)
     for offset, length in deletions:
         begin, end = clean.place(offset), clean.place(offset + length)
         if begin and raw[begin - 1] == 0xFF and raw[end - 1] == 0:
@@ -408,7 +497,11 @@ def _scan_edits(raw: bytes, clean: Unstuffed, deletions: Deletions) -> list[Edit
             edits.append(Edit.delete(begin, end - begin, "junk", Evidence.PROBABLE))
             gone[begin:end] = b"\1" * (end - begin)
     place = raw.find(b"\xff")
-    while place >= 0:
+    while place >= 0 and len(edits) < _MOST_EDITS:
+        if place in clean.fill:
+            place = raw.find(b"\xff", clean.fill[place])
+            if place < 0:
+                break
         behind = place + 1
         while gone[behind]:
             behind += 1
@@ -435,39 +528,49 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
         raise NeedFixError(messages.too_many_pixels(*size, MAX_PIXELS))
     edits, unsolved = [*header.edits], [*header.unsolved]
     check = _until(deadline)
-    healthy = not scan.clean
+    healthy = in_time = True
+    # What cannot be read block by block can only be known to be incomplete.
+    doubtful = not scan.clean and not scan.has_end
     try:
         if scan.clean:
             clean, view = scan.read(data, check)
             damaged = bool(header.edits) or not scan.has_end
-            done = repair_scan(view, deadline, jobs, damaged)
-            healthy = done.view.healthy
-            if done.deletions or not healthy:
+            done = repair_scan(view, deadline, jobs, damaged, clean.bare_in_data())
+            healthy, in_time = done.view.healthy, done.in_time
+            if done.deletions or clean.bare or not healthy:
                 raw = data[scan.start : scan.end]
                 edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
-            unsolved += _unsolved(done, clean, scan.start, scan.end)
+            left = _unsolved(done, clean, scan.start, scan.end)
+            doubtful = bool(left) and (damaged or bool(clean.bare or done.deletions))
+            unsolved += left
     except _TimeUpError:  # not even enough time to read everything once
+        in_time = False
         unsolved.append(Region("scan", scan.start, scan.end - scan.start, False, None))
     if not scan.has_end:
-        edits.append(Edit.insert(scan.end, END, "eoi", Evidence.CERTAIN))
-    end = scan.end + (len(END) if scan.has_end else 0)
-    if end < len(data):
-        edits.append(Edit.delete(end, len(data) - end, "trailing", Evidence.CERTAIN))
+        # A single FF at the end belongs to the marker that is lost.
+        cut = data.endswith(END[:1], scan.start, scan.end)
+        edits.append(Edit.insert(scan.end, END[cut:], "eoi", Evidence.CERTAIN))
+    behind = scan.end + (len(END) if scan.has_end else 0)
+    if behind < len(data):
+        edits.append(Edit.delete(behind, len(data) - behind, "trailing", Evidence.CERTAIN))
     edits.sort(key=lambda edit: (edit.offset, edit.length))
     repaired = apply_edits(data, edits)
     try:
         outcome = rate(repaired, check)
     except _TimeUpError:  # the search has already read the result
         outcome = Outcome.OPENS if healthy else Outcome.PARTIAL
-
-    return RepairResult(outcome, repaired, tuple(edits), tuple(unsolved), 0, 0, checked=scan.clean)
+    if outcome is Outcome.OPENS and (doubtful or not in_time):
+        outcome = Outcome.PARTIAL
+    return RepairResult(outcome, repaired, tuple(edits), tuple(unsolved), 0, 0, scan.clean, in_time)
 
 
 def _unsolved(done: ScanRepair, clean: Unstuffed, start: int, end: int) -> list[Region]:
     """The places that cannot be read after the repair either."""
     places = {done.view.positions[index] // 8 for index in done.view.impossible}
     places |= {offset for offset, _ in done.doubts}
-    offsets = sorted(clean.place(with_removed(place, done.deletions)) for place in places)
+    seen = {with_removed(place, done.deletions) for place in places}
+    seen |= {place for place in clean.bare_in_data() if not _is_near(place, done.deletions)}
+    offsets = [clean.place(place) for place in sorted(seen)]
     regions: list[Region] = []
     for offset in offsets:
         first = start + offset

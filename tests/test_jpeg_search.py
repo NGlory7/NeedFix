@@ -10,6 +10,7 @@ from test_jpeg_scan import opened
 from needfix.formats.jpeg_scan import overview
 from needfix.formats.jpeg_search import (
     LENGTHS,
+    Case,
     Judge,
     _Search,
     accepted,
@@ -32,9 +33,9 @@ def with_junk(layout, scan, *places, seed=0):
 
 
 def best_finding(layout, data, most=10):
-    judge = Judge(layout)
-    found = [judge(spot) for spot in spots(overview(layout, data))[:most]]
-    found = [f for f in found if f and accepted(f, suspicious=True)]
+    judge, view = Judge(layout), overview(layout, data)
+    found = [judge(spot) for spot in spots(view)[:most]]
+    found = [f for f in found if f and accepted(f, Case.DAMAGED, view.surplus)]
     return max(found, key=lambda f: f.before - f.after, default=None)
 
 
@@ -106,7 +107,7 @@ def test_nothing_is_accepted_in_a_healthy_file(kind):
     layout, scan = opened(picture(kind))
     judge = Judge(layout)
     found = [judge(spot) for spot in spots(overview(layout, scan))[:12]]
-    assert not [f for f in found if f and accepted(f, suspicious=False)]
+    assert not [f for f in found if f and accepted(f, Case.HEALTHY)]
 
 
 def test_every_spot_stands_alone():

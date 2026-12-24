@@ -58,6 +58,11 @@ NOTHING_FOUND = (
 )
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
 UNSOLVED_TITLE = "Çözülemeyen yerler:"
+SUSPICIOUS_TITLE = "Şüpheli yerler (burada çöp olabilir, ama resmin kendisi de böyle olabilir):"
+TIME_IS_UP = (
+    "Not     : süre doldu, şüpheli yerlerin hepsine bakılamadı. --budget ile daha uzun süre "
+    "verebilirsin."
+)
 NOT_NOW = "Arama sürerken bu yapılamaz."
 NOTHING_TO_CUT = "Bu dosyada elle silinebilecek bir yer kalmadı."
 OUTSIDE_OF_THE_CHUNK = "Seçilen baytlar bozuk bölümün dışında."

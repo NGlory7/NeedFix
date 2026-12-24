@@ -8,7 +8,6 @@ import pytest
 from images import jpeg_photo
 
 from needfix.bench import right_share
-from needfix.cli import main
 from needfix.formats import Outcome, analyze
 from needfix.formats.jpeg import read_frame, segments
 from needfix.formats.jpeg_repair import rate, repair
@@ -106,16 +105,12 @@ def test_lost_marker_costs_only_its_neighbours(change):
     assert right_share(original, repaired(damaged).data) > 0.9
 
 
-def test_doubtful_place_is_told_but_not_changed(tmp_path, capsys):
-    """The colours change at the start of a row, and all numbers are right. Many healthy
-    pictures look like this."""
+def test_marker_with_the_wrong_number_shows_where_the_junk_is():
+    """All numbers of blocks are right, but this marker cannot stand there."""
     original = photo(restart_marker_rows=2)
     places = markers(original)
     middle = (places[4] + places[5]) // 2
-    path = tmp_path / "a"
-    path.write_bytes(original[:middle] + b"\x37\xff\xd6\x91\x18" + original[middle:])
-    result = repaired(path.read_bytes())
-    assert result.outcome is Outcome.OPENS and result.edits == ()
-    assert any(abs(region.offset - middle) < 300 for region in result.unsolved)
-    assert main(["repair", str(path), "--jobs", "2"]) == 0
-    assert "Çözülemeyen" in capsys.readouterr().out
+    damaged = original[:middle] + b"\x37\xff\xd6\x91\x18" + original[middle:]
+    assert view_of(damaged)[0].healthy and not analyze(FileType.JPEG, damaged).healthy
+    result = repaired(damaged)
+    assert right_share(original, result.data) == 1 and result.outcome is Outcome.OPENS

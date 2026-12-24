@@ -116,7 +116,7 @@ def render_repair(
     lines = [messages.repair_type(file_type, match)]
     if result.outcome is Outcome.VERIFIED and not result.edits:
         return "\n".join([*lines, messages.NOTHING_TO_REPAIR])
-    nothing = not result.edits and not result.unsolved and result.checked
+    nothing = not result.edits and not result.unsolved and result.checked and result.in_time
     if result.outcome is Outcome.OPENS and nothing:
         return "\n".join([*lines, messages.NOTHING_FOUND])
 
@@ -141,12 +141,16 @@ def render_repair(
     lines.append(messages.repair_outcome(result.outcome, result.checks_passed, result.checks_total))
     if not result.checked:
         lines.append(messages.NOT_CHECKED)
+    if not result.in_time:
+        lines.append(messages.TIME_IS_UP)
     if output or result.edits:
         lines.append(messages.repair_output(output))
     else:
         lines.append(messages.NO_CHANGE)
     if result.unsolved:
-        lines += ["", messages.UNSOLVED_TITLE]
+        # Such a JPEG file has the right number of blocks. So these places only look wrong.
+        only_suspicious = result.outcome is Outcome.OPENS and not result.checks_total
+        lines += ["", messages.SUSPICIOUS_TITLE if only_suspicious else messages.UNSOLVED_TITLE]
         lines += [messages.repair_unsolved(region) for region in result.unsolved]
     return "\n".join(lines)
 
@@ -160,6 +164,7 @@ def repair_to_json(
         "checks_passed": result.checks_passed,
         "checks_total": result.checks_total,
         "checked": result.checked,
+        "in_time": result.in_time,
         "output": output and str(output),
         "edits": [
             {

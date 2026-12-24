@@ -68,3 +68,5 @@ class RepairResult:
     checks_total: int
     checked: bool = True
     """Whether this program could look into all parts of the file."""
+    in_time: bool = True
+    """Whether the time was enough to look at every suspicious place of a JPEG scan."""

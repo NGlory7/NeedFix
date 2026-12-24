@@ -11,6 +11,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from math import log2
 
 from needfix.formats.base import Region, Structure
@@ -31,6 +32,8 @@ from needfix.workers import Check, go_on
 _LONGEST = 16  # bits of a code
 _BLOCK = 64
 _RESTART = re.compile(rb"\xff[\xd0-\xd7]")
+_BARE = re.compile(rb"\xff(?!\x00)")
+_MOST_BARE = 1000
 _MOST_LOST = 3  # restart markers in a row
 _LAST = 100
 """Added to the number of values when a code says that the rest of the block is empty."""
@@ -51,31 +54,48 @@ class Unstuffed:
     """Where the parts between the restart markers begin."""
     markers: frozenset[int]
     """The places of the restart markers in the original scan."""
+    fill: dict[int, int]
+    """Where FF bytes stand in front of a marker and mean nothing, and the end of each run."""
+    bare: tuple[int, ...]
+    """The first places of other FF bytes without a 00 behind them. No healthy scan has any."""
     _dropped: array[int]
 
     def place(self, index: int) -> int:
         """Where a byte of `data` is in the original scan."""
         return index + bisect_right(self._dropped, index - 1)
 
+    def bare_in_data(self) -> list[int]:
+        """Where the FF bytes without a 00 are in `data`."""
+        return [bisect_left(range(len(self.data)), place, key=self.place) for place in self.bare]
+
 
 def unstuffed(raw: bytes, interval: int = 0, units: int = 0) -> Unstuffed:
     """Remove the stuffing. With restart markers, tell after how many units there is one."""
     places = _restarts(raw, -(-units // interval) - 1) if interval else []
-    dropped = array("q")
+    dropped = array("i")
     parts, starts, size, begin = [], [0], 0, 0
+    fill: dict[int, int] = {}
+    bare: list[int] = []
     for marker in [*places, len(raw)]:
-        place = raw.find(b"\xff\x00", begin, marker)
+        part = raw[begin:marker].rstrip(b"\xff")
+        stop = begin + len(part)
+        if stop < marker:
+            fill[stop] = marker
+        place = part.find(b"\xff\x00")
         while place >= 0:
-            dropped.append(place - len(dropped))
-            place = raw.find(b"\xff\x00", place + 2, marker)
-        parts.append(raw[begin:marker].replace(b"\xff\x00", b"\xff"))
+            dropped.append(begin + place - len(dropped))
+            place = part.find(b"\xff\x00", place + 2)
+        found = (begin + match.start() for match in _BARE.finditer(part))
+        bare += islice(found, _MOST_BARE - len(bare))
+        parts.append(part.replace(b"\xff\x00", b"\xff"))
         size += len(parts[-1])
         if len(starts) <= len(places):
             starts.append(size)
             if begin <= marker < len(raw):  # otherwise this marker is lost
-                dropped.extend((size - 1, size - 1))
+                dropped.extend(array("i", [size - 1]) * (marker + 2 - stop))
             begin = max(begin, marker + 2)
-    return Unstuffed(b"".join(parts), tuple(starts), frozenset(places) - {len(raw)}, dropped)
+    markers = frozenset(places) - {len(raw)}
+    return Unstuffed(b"".join(parts), tuple(starts), markers, fill, tuple(bare), dropped)
 
 
 def _restarts(raw: bytes, count: int) -> list[int]:
@@ -593,7 +613,7 @@ def analyze(data: bytes) -> Structure:
         if frame and checked:
             layout = Layout(frame)
             scan = unstuffed(data[start:scan_end], frame.interval, layout.units)
-            healthy = overview(layout, scan.data, scan.starts).healthy
+            healthy = not scan.bare and overview(layout, scan.data, scan.starts).healthy
         regions.append(Region("scan", start, scan_end - start, healthy, 0 if healthy else None))
     if has_end:
         regions.append(Region("EOI", scan_end, len(END), True, 0))
