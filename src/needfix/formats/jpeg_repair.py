@@ -160,6 +160,9 @@ class _ScanSearch:
     def _case(self) -> Case:
         if self._doubtful or not self._view.healthy or self._bare_places():
             return Case.MISLEADING if self._misled else Case.DAMAGED
+        if len(self._deletions) > 1:
+            # Where several pieces were, more may be left whose shifts add up to nothing.
+            return Case.DAMAGED
         return Case.SOLVED if self._deletions else Case.HEALTHY
 
     def _round(self, team: _Looking) -> bool:
@@ -339,7 +342,12 @@ class _ScanSearch:
         best = self._without(chosen)
         if len(chosen) > 1 and not best[1].healthy:
             # If one of them is enough, the others only hide something that is in the picture.
-            alone = (self._without([f]) for f in chosen if f.shift == view.surplus)
+            alone = (
+                self._without([one])
+                for one in chosen
+                if one.shift == view.surplus
+                and (len(chosen) == 2 or all(f.like_an_edge for f in chosen if f is not one))
+            )
             best = next((one for one in alone if one[1].healthy), best)
         self._deletions, self._view = best
         self._doubts = ()

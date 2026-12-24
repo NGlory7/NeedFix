@@ -190,3 +190,16 @@ def test_doubts_in_a_damaged_file_make_it_partial(tmp_path, capsys):
     assert main(["repair", str(path), "--jobs", "2"]) == 0
     assert "Şüpheli" in capsys.readouterr().out
     assert repaired(b"\xff\xd9" + damaged[2:], 20).outcome is Outcome.PARTIAL
+
+
+@pytest.mark.parametrize("seed", [4, 30, 32])
+def test_right_number_of_units_does_not_end_the_search_too_early(seed):
+    """The shifts of the pieces that are left add up to nothing for a while."""
+    original = jpeg_photo(480, 360, 2)
+    start = segments(original)[1]
+    rng = random.Random(seed)
+    damaged = original
+    places = (rng.randrange(start + 500, len(original) - 500) for _ in range(5))
+    for place in sorted(places, reverse=True):
+        damaged = damaged[:place] + rng.randbytes(rng.randrange(4, 21)) + damaged[place:]
+    assert right_share(original, repaired(damaged, 60).data) > 0.95
