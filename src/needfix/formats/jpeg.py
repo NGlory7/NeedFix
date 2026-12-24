@@ -101,6 +101,12 @@ class Frame:
     def progressive(self) -> bool:
         return self.marker in _PROGRESSIVE
 
+    def colour_step(self, component: Component) -> int:
+        """By how much the colour of a block changes if its number in the scan does by one."""
+        table = self.quantisers[component.quantiser]
+        # A damaged table may start with 0.
+        return max(1, table[0] if len(table) <= 64 else int.from_bytes(table[:2]))
+
     @property
     def too_large(self) -> bool:
         return self.width * self.height > MAX_PIXELS
@@ -187,6 +193,8 @@ class _Walk:
         """From the first place on, the next chained segment is at the second one."""
         self._pictures = True
         """Whether a whole picture may still follow."""
+        self._fill = (0, -1)
+        """The first and the last place of the fill bytes that were seen last."""
 
     def is_marker(self, position: int) -> bool:
         return is_marker(self._data, position)
@@ -199,8 +207,12 @@ class _Walk:
 
     def after_fill(self, position: int) -> int:
         """Any number of FF bytes may stand in front of a marker."""
-        match = _FILL.match(self._data, position)
-        return match.end() if match else position
+        first, last = self._fill
+        if not first <= position <= last:  # many segments may end in the same fill bytes
+            match = _FILL.match(self._data, position)
+            last = match.end() if match else position
+            self._fill = position, last
+        return last
 
     def fits(self, start: int) -> bool | None:
         end = self.stated_end(start)
@@ -345,8 +357,8 @@ def end_of_image(data: bytes, start: int) -> int:
 
 def _goes_on(data: bytes, begin: int, end: int) -> bool:
     """Whether this looks like more of a scan, where almost every FF is followed by 00."""
-    if data.startswith(START, begin):
-        return False
+    if data.find(START + b"\xff", begin, end) >= 0:
+        return False  # another picture, which may be hidden behind something else
     stuffed = data.count(b"\xff\x00", begin, end)
     others = sum(1 for _ in _NOT_STUFFED.finditer(data, begin, end))
     return stuffed >= 3 and stuffed > 3 * others

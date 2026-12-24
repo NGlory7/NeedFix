@@ -233,7 +233,7 @@ def spots(view: Overview, shift: int | None = None, check: Check = go_on) -> lis
 def _limits(layout: Layout) -> list[tuple[int, int]]:
     """The darkest and the lightest colour of every component."""
     frame = layout.frame
-    steps = [frame.quantisers[part.quantiser][0] for part in frame.components]
+    steps = [frame.colour_step(part) for part in frame.components]
     return [(_DARKEST // step - 1, _LIGHTEST // step + 1) for step in steps]
 
 
