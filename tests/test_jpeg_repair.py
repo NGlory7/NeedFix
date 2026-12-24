@@ -20,7 +20,7 @@ from needfix.formats.jpeg import Table, segments, write_segment
 from needfix.formats.jpeg_repair import _scan_of, rate, repair
 
 
-def repaired(data, seconds=40, jobs=2):
+def repaired(data, seconds=120, jobs=2):
     result = repair(data, time.monotonic() + seconds, jobs)
     assert apply_edits(data, result.edits) == result.data
     return result

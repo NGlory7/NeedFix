@@ -5,7 +5,7 @@ from itertools import pairwise
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from images import SAMPLES, png
+from images import png
 
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.formats import analyze
@@ -91,11 +91,6 @@ def test_nothing_recognisable(data):
     assert not structure.complete
     assert [r.label for r in structure.regions] == ["signature"]
     assert not structure.regions[0].healthy and structure.regions[0].length == len(data)
-
-
-@pytest.mark.parametrize("kind", [FileType.GIF])
-def test_other_types_are_not_supported_yet(kind):
-    assert analyze(kind, SAMPLES[kind]()) is None
 
 
 def assert_covers(data):

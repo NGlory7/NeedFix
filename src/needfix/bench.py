@@ -221,7 +221,7 @@ def _is_proven(case: BenchCase, task: _RepairTask) -> bool:
     """Whether the original is right, as far as its format allows to prove it."""
     if case.type is FileType.JPEG:
         structure = analyze(case.type, case.original)
-        return structure is not None and structure.checked and structure.healthy
+        return structure.checked and structure.healthy
     start = time.monotonic()
     result = repair(case.type, case.original, start + task.budget, task.search_jobs)
     return result is not None and not result.edits and result.outcome is Outcome.VERIFIED

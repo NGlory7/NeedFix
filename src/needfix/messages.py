@@ -35,7 +35,6 @@ REPORT_HELP = "sonucu JSON olarak da yaz"
 REPAIR_HELP = "dosyayı onarır ve sonucu yeni bir dosyaya yazar; özgün dosya değişmez"
 BUDGET_HELP = "en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 
-STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
 INCOMPLETE = "Dosyanın zorunlu parçalarından biri eksik veya yanlış yerde."
 INTERRUPTED = "İptal edildi."
 HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
@@ -372,6 +371,10 @@ _LABELS = {
     "palette": "renkler",
     "pixels": "resim",
     "rest": "ek veri",
+    "control": "kare ayarı",
+    "extension": "ek bölüm",
+    "picture": "resim",
+    "end": "bitiş",
 }
 
 

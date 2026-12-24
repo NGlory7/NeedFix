@@ -43,10 +43,7 @@ def scan(data: bytes, file_type: FileType | None = None) -> ScanReport:
     if file_type is None:
         return ScanReport(None, identification, None, ())
     structure = analyze(file_type, data)
-    if structure is None:
-        areas = [(0, len(data))]
-    else:
-        areas = [(r.offset, r.offset + r.length) for r in structure.regions if not r.healthy]
+    areas = [(r.offset, r.offset + r.length) for r in structure.regions if not r.healthy]
     hints = [hint for area in areas for hint in find_repeats(data, *area, limit=_MAX_HINTS)]
     longest = sorted(hints, key=lambda hint: hint.length, reverse=True)[:_MAX_HINTS]
     ordered = tuple(sorted(longest, key=lambda hint: hint.offset))
@@ -54,23 +51,21 @@ def scan(data: bytes, file_type: FileType | None = None) -> ScanReport:
 
 
 def render_text(report: ScanReport) -> str:
-    if report.file_type is None or report.signature is None:
+    structure = report.structure
+    if report.file_type is None or report.signature is None or structure is None:
         return messages.identification(report.identification)
     lines = [messages.scan_type(report.file_type, report.signature)]
-    if report.structure is None:
-        lines.append(messages.STRUCTURE_NOT_SUPPORTED)
-    else:
-        chunks = [r for r in report.structure.regions if r.label not in _NOT_CHUNKS]
-        lines.append(messages.scan_chunks(sum(r.healthy for r in chunks), len(chunks)))
-        if not report.structure.complete:
-            lines.append(messages.INCOMPLETE)
-        if not report.structure.checked:
-            lines.append(messages.not_checked(report.file_type))
-        elif report.file_type is not FileType.PNG and report.structure.healthy:
-            lines.append(messages.not_proven(report.file_type))
-        damaged = [r for r in report.structure.regions if not r.healthy]
-        if damaged:
-            lines += ["", *(messages.scan_region(region) for region in damaged)]
+    chunks = [r for r in structure.regions if r.label not in _NOT_CHUNKS]
+    lines.append(messages.scan_chunks(sum(r.healthy for r in chunks), len(chunks)))
+    if not structure.complete:
+        lines.append(messages.INCOMPLETE)
+    if not structure.checked:
+        lines.append(messages.not_checked(report.file_type))
+    elif report.file_type is not FileType.PNG and structure.healthy:
+        lines.append(messages.not_proven(report.file_type))
+    damaged = [r for r in structure.regions if not r.healthy]
+    if damaged:
+        lines += ["", *(messages.scan_region(region) for region in damaged)]
     if report.hints:
         lines += ["", messages.HINTS_TITLE, *(messages.scan_hint(h) for h in report.hints)]
     return "\n".join(lines)
