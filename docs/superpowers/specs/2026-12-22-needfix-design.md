@@ -262,6 +262,8 @@ Girdi güvenilmeyen dosyadır.
 
 **Faz 5a sonunda ölçülen** (dosya başına 8 işlem, 60 sn; 700 piksellik 17 fotoğraf ve 20–500 KB'lık 12 başka JPEG, üç çöp türü, bozuk başlık): 1 ekleme 82/87 (%94), 3 ekleme 72/87 (%83), 10 ekleme 41/87 (%47; fotoğraflarda %55, ötekilerde %36). 10 eklemedeki %50 hedefi bu yüzden yalnızca fotoğraflarda tuttu, büyük olasılıkla küçük dosyalarda çöpler birbirine çok yakın düştüğü için. 275 sağlam dosyanın hiçbiri değişmedi. 20.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok.
 
+**Faz 5b sonunda ölçülen** (özgün resmi bilen taklit kullanıcı, `tools/try_screen.py`; önce 20 sn otomatik, dosya başına 5 işlem): 12 gerçek JPEG × 3 çöp türünde 3 eklemede 27/36 → 34/36, 10 eklemede 10/36 → 31/36; 10 fotoğraf × 3 çöp türünde 10 eklemede 16/30 → 23/30. Bir sorunun hazırlanması ortanca 1,5–2,6 sn, en çok 5,9 sn. 254 sağlam dosyada değişiklik yok, 20.000 rastgele dosyada çökme yok; `needfix repair` JPEG'de v0.8.0 ile aynı sonuçları verir.
+
 ## 12. Fazlar
 
 Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketlenir ve GitHub'a gönderilir.
