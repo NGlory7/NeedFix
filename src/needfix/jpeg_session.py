@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from itertools import zip_longest
 
 from needfix import messages
-from needfix.deletions import Deletions, joined, place_after, with_removed
+from needfix.deletions import Deletions, place_after, with_removed
 from needfix.edits import EditKind
 from needfix.formats.base import Outcome, RepairResult
 from needfix.formats.jpeg import read_frame, segments
@@ -45,7 +45,7 @@ from needfix.session import (
     View,
     Zoom,
 )
-from needfix.workers import DEFAULT_JOBS, Team
+from needfix.workers import DEFAULT_JOBS, Check, Team
 
 _SAVE_SECONDS = 2.0
 _ALARMS = 8
@@ -119,9 +119,9 @@ class JpegSession(Session[_State]):
         chosen = (self._piece(state.deletions, choice) for choice in state.choices)
         piece = next((p for p in chosen if puzzle.in_file(*p) == (offset, length)), None)
         piece = piece or puzzle.in_scan(offset, length)
-        if piece is None:
+        deletions = puzzle.joined(state.deletions, *piece) if piece else None
+        if deletions is None:
             raise BadActionError(messages.OUTSIDE_OF_THE_SCAN)
-        deletions = joined(state.deletions, *piece)
         if deletions == state.deletions:
             raise BadActionError(messages.ALREADY_CUT)
         known = dict(zip(state.deletions, state.owners, strict=True))
@@ -314,14 +314,19 @@ class JpegSession(Session[_State]):
             return self._examine(state, current)
         assert state.puzzle is not None
         view = self._overview(state.puzzle, state.deletions)
+
+        def check() -> None:
+            if not current():
+                raise StaleError
+
         if state.unit is not None:
             tasks = around(view, state.unit, usual_differences(view))
-            found = _in_turn(self._look(state, tasks, current))
+            found = _in_turn(self._look(state, tasks, check))
         elif state.puzzle.fits(state.deletions, view):
             return replace(state, phase=Phase.CHECK, unit=self._doubtful_unit(state, view))
         else:
-            tasks = self._alarms(state, view)
-            answers = [some for some in self._look(state, tasks, current) if some]
+            tasks = self._alarms(state, view, check)
+            answers = [some for some in self._look(state, tasks, check) if some]
             found = max(answers, key=lambda some: some[0].gain, default=[])
             if found:
                 state = replace(state, unit=_unit_at(view, found[0].offset))
@@ -345,24 +350,17 @@ class JpegSession(Session[_State]):
             state, result=result, puzzle=puzzle, deletions=puzzle.deletions, owners=owners
         )
 
-    def _look(
-        self, state: _State, tasks: Sequence[_Task], current: Callable[[], bool]
-    ) -> list[list[Choice]]:
+    def _look(self, state: _State, tasks: Sequence[_Task], check: Check) -> list[list[Choice]]:
         """The choices for every task, unless the person decides something else."""
         assert state.puzzle is not None
         if self._team is None:
             judge = LazyJudge(state.puzzle.scan.frame)
             self._team = Team(_choices_for, judge, self._jobs)
-
-        def check() -> None:
-            if not current():
-                raise StaleError
-
         answers = sorted(self._team.map(tasks, check), key=lambda answer: answer[0])
         return [choices for _, choices in answers]
 
     @staticmethod
-    def _alarms(state: _State, view: Overview) -> list[_Task]:
+    def _alarms(state: _State, view: Overview, check: Check) -> list[_Task]:
         """Where a rule of the format is broken, and the clearest other places.
 
         A person may pass over a place that only looks wrong, but not over a broken rule.
@@ -375,7 +373,7 @@ class JpegSession(Session[_State]):
         if view.healthy:
             return [(spot, LENGTHS) for spot in places]
         old = [place_after(place, state.deletions) for place in state.dismissed]
-        for spot in spots(view):
+        for spot in spots(view, check=check):
             first, last = (spot.offset + edge for edge in spot.window)
             if len(places) < _ALARMS and not any(first - _NEAR < o < last + _NEAR for o in old):
                 places.append(spot)

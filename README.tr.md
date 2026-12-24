@@ -132,7 +132,9 @@ Bilinen sınırlar:
 - Resmi kaydırmayan ve rengini gözle görülür biçimde değiştirmeyen çöp bulunamaz.
 - İlk satırdaki, düz renkli yerlerdeki ve satır başındaki çöpler zor fark edilir.
 - Kademeli (progressive) JPEG'de yalnızca başlık onarılır, resim verisine dokunulmaz ve bu
-  söylenir.
+  söylenir. Onarım ekranı da bu dosyalarda yardımcı olamaz.
+- Birkaç blokta bir yeniden başlatma işareti olan dosyalarda karşılaştıracak az şey olduğu için
+  onarım ekranı aday bulamaz. Baytlar yine elle seçilebilir.
 - Başlıktaki tablolardan birine birden çok çöp girmişse o tablo çözülemez.
 
 ### Onarım ekranı

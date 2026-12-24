@@ -279,8 +279,10 @@ def around(view: Overview, unit: int, scales: Scales) -> list[tuple[Spot, range]
     if last < 0:
         return []
     unit = max(0, min(unit, last))
-    here = _spot(view, scales, Alarm(0.0, unit, unit, unit, min(unit + _UNITS_AHEAD + 1, last)))
     part_start, part_end = view.part_of(unit)[1:3]
+    # Close to the end of a part, some units have to be left to compare.
+    visible = min(unit + _UNITS_AHEAD + 1, last, part_end - 2 * _LEAST_UNITS)
+    here = _spot(view, scales, Alarm(0.0, unit, unit, unit, max(part_start, visible)))
     in_front: list[tuple[Spot, range]] = []
     spot = here
     while len(in_front) < _STEPS_BACK and spot.first > part_start:

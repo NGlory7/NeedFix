@@ -303,7 +303,8 @@ class _ScanSearch:
             first, last = place_after(start, others), place_after(end, others)
             view = view.changed(first, last - first)
             if view.surplus == self._view.surplus:
-                self._deletions, self._view = joined(others, start, end - start), view
+                self._deletions = joined(others, start, end - start, self._first_view.starts)
+                self._view = view
 
     def _findings(self, team: _Looking, tasks: list[_Task]) -> list[Finding | None]:
         """The best deletion for every task. Most spots were there in the last round, too."""
@@ -364,7 +365,7 @@ class _ScanSearch:
         for finding in sorted(findings, key=lambda f: f.offset, reverse=True):
             start = with_removed(finding.offset, self._deletions)
             end = with_removed(finding.offset + finding.length - 1, self._deletions) + 1
-            deletions = joined(deletions, start, end - start)
+            deletions = joined(deletions, start, end - start, view.starts)
             view = view.changed(finding.offset, finding.length)
         return deletions, view
 
@@ -578,9 +579,23 @@ class JpegPuzzle:
             return None
         if any(begin < marker + 2 and marker < end for marker in self.clean.markers):
             return None
-        places = range(len(self.clean.data))
+        places, raw = range(len(self.clean.data)), self.raw
         first, last = (bisect_left(places, at, key=self.clean.place) for at in (begin, end))
-        return (first, last - first) if first < last else None
+        if first == last:
+            return None
+        # If the junk stood between FF and its 00, the scan has read this 00 as a byte.
+        parted = begin > 0 and raw[begin - 1] == 0xFF != raw[end - 1] and raw[begin] != 0
+        if parted and raw[end : end + 1] == b"\0":
+            last += 1
+        return first, last - first
+
+    def joined(self, deletions: Deletions, offset: int, length: int) -> Deletions | None:
+        """The deletions with one more, or None if it cannot be deleted.
+
+        Some different deletions take the same bytes out of the file, so it is counted there.
+        """
+        piece = self.in_scan(*self.in_file(offset, length))
+        return joined(deletions, *piece, self.clean.starts) if piece else None
 
 
 def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:

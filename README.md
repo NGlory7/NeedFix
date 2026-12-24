@@ -138,7 +138,9 @@ Known limits:
 - Junk that neither moves the picture nor changes its colours visibly is not found.
 - Junk in the first row, in plain areas and at the start of a row is hard to notice.
 - Progressive JPEG files get their header repaired, but their picture is left as it is.
-  NeedFix says so.
+  NeedFix says so, and the repair screen cannot help with them either.
+- In files with restart markers after every few squares, the repair screen finds no choices,
+  because there is too little to compare. Bytes can still be chosen by hand.
 - Several pieces of junk inside one of the tables in the header cannot be solved.
 
 ### The repair screen

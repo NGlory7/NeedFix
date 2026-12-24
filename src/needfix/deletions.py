@@ -1,5 +1,7 @@
 """Bytes that are taken out of some data, by their places in the untouched data."""
 
+from collections.abc import Container
+
 type Deletions = tuple[tuple[int, int], ...]
 """Offset and length of each stretch to delete, in ascending order."""
 
@@ -28,11 +30,17 @@ def place_after(offset: int, deletions: Deletions) -> int:
     return offset - sum(min(length, max(0, offset - start)) for start, length in deletions)
 
 
-def joined(deletions: Deletions, offset: int, length: int) -> Deletions:
-    """The deletions with one more, all counted from the start of the same data."""
+def joined(
+    deletions: Deletions, offset: int, length: int, borders: Container[int] = ()
+) -> Deletions:
+    """The deletions with one more, all counted from the start of the same data.
+
+    Two that touch become one, unless they touch at a border.
+    """
     result: list[tuple[int, int]] = []
     for start, size in sorted((*deletions, (offset, length))):
-        if result and start <= sum(result[-1]):
+        end = sum(result[-1]) if result else -1
+        if start < end or (start == end and start not in borders):
             first = result[-1][0]
             result[-1] = first, max(sum(result[-1]), start + size) - first
         else:

@@ -2,20 +2,25 @@
 
 import io
 import random
+import re
 import struct
 import time
 
 import pytest
 from images import jpeg_photo
+from person import settled
 from PIL import Image, ImageDraw
 
 from needfix.bench import right_share
 from needfix.cli import main
 from needfix.edits import apply_edits
 from needfix.formats import Outcome, analyze
-from needfix.formats.jpeg import END, segments
-from needfix.formats.jpeg_repair import repair
+from needfix.formats.jpeg import END, read_frame, segments
+from needfix.formats.jpeg_repair import repair, repair_with_puzzle
+from needfix.formats.jpeg_scan import Layout, overview, unstuffed
 from needfix.identify import FileType
+from needfix.screens import open_session
+from needfix.session import Phase
 
 
 def repaired(data, seconds=30, jobs=2):
@@ -203,3 +208,120 @@ def test_right_number_of_units_does_not_end_the_search_too_early(seed):
     for place in sorted(places, reverse=True):
         damaged = damaged[:place] + rng.randbytes(rng.randrange(4, 21)) + damaged[place:]
     assert right_share(original, repaired(damaged, 60).data) > 0.95
+
+
+# --- the review of the repair screen -----------------------------------------
+
+
+def session_for(data, budget=0.05, jobs=2):
+    session = open_session(FileType.JPEG, data, budget, jobs)
+    session.start()
+    return session, settled(session)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_end_of_a_part_can_be_pointed_at(seed):
+    """Only a few squares follow, so there is little to compare."""
+    original = jpeg_photo(480, 240, 2, restart_marker_rows=2)
+    found, start = segments(original)
+    layout = Layout(read_frame(found))
+    clean = unstuffed(original[start:-2], layout.frame.interval, layout.units)
+    view = overview(layout, clean.data, clean.starts)
+    part = 1 + 2 * seed
+    unit = (part + 1) * layout.part - 7
+    place = clean.place(view.positions[unit * layout.kinds] // 8)
+    junk = random.Random(seed).randbytes(9).replace(b"\xff", b"\x11")
+    damaged = original[: start + place] + junk + original[start + place :]
+    session, before = session_for(damaged)
+    try:
+        row, column = divmod(unit, layout.across)
+        session.look_at(before.version, 16 * row, 16 * column)
+        after = settled(session)
+        shares = []
+        for choice in after.choices:
+            shares.append(
+                right_share(
+                    original,
+                    damaged[: choice.offset] + damaged[choice.offset + choice.length :],
+                )
+            )
+        assert max(shares, default=0) > 0.98
+    finally:
+        session.close()
+
+
+def test_cuts_on_both_sides_of_a_restart_marker():
+    original = jpeg_photo(480, 240, restart_marker_rows=2)
+    marker = original.index(b"\xff\xd2")
+    damaged = original[:marker] + b"\x31\x32\x33\x34\x35\x36" + original[marker : marker + 2]
+    damaged += b"\x41\x42\x43\x44\x45" + original[marker + 2 :]
+    session, view = session_for(damaged)
+    try:
+        for index in range(len(view.cuts)):  # the engine may have found something
+            session.put_back(view.version, len(view.cuts) - 1 - index)
+            view = settled(session)
+        for piece in ((marker, 6), (marker + 8, 5)):
+            session.cut(view.version, *piece)
+            view = settled(session)
+        assert [(cut.offset, cut.length) for cut in view.cuts] == [(marker, 6), (marker + 8, 5)]
+        assert session.output().data == original
+        assert view.phase is Phase.CHECK and session.output().outcome is Outcome.OPENS
+        session.put_back(view.version, 0)
+        assert [cut.offset for cut in settled(session).cuts] == [marker + 8]
+    finally:
+        session.close()
+
+
+def test_junk_between_ff_and_its_00():
+    original = jpeg_photo(480, 360)
+    start = segments(original)[1]
+    places = [m.start() + 1 for m in re.finditer(rb"\xff\x00", original[start:])][3:60:9]
+    assert len(places) > 3
+    for place in places:
+        at = start + place
+        damaged = original[:at] + b"\x21\x43\x65\x87\x19" + original[at:]
+        _, puzzle = repair_with_puzzle(damaged, time.monotonic() - 1, 1, read_anyway=True)
+        piece = puzzle.in_scan(at, 5)
+        assert puzzle.in_file(*piece) == (at, 5)
+        view = puzzle.view((piece,))
+        assert puzzle.file((piece,)) == original
+        assert view.healthy and puzzle.fits((piece,), view)
+        # What the engine offers may leave the 00 to the picture, but means the same bytes.
+        session, before = session_for(damaged, jobs=1)
+        try:
+            for index in range(len(before.cuts)):
+                session.put_back(before.version, len(before.cuts) - 1 - index)
+                before = settled(session)
+            session.cut(before.version, at, 5)
+            assert settled(session).phase is Phase.CHECK
+        finally:
+            session.close()
+
+
+def test_search_for_places_can_be_interrupted(monkeypatch):
+    original = jpeg_photo(480, 360)
+    start = segments(original)[1]
+    session, view = session_for(
+        original[: start + 9000] + b"\x31\x99\x17" + original[start + 9000 :]
+    )
+    seen = []
+
+    def endless(view, shift=None, check=lambda: None):
+        seen.append(1)
+        while True:
+            check()
+            time.sleep(0.01)
+
+    try:
+        monkeypatch.setattr("needfix.jpeg_session.spots", endless)
+        session.cut(view.version, start + 3000, 2)
+        end = time.monotonic() + 5
+        while not seen and time.monotonic() < end:
+            time.sleep(0.05)
+        begin = time.monotonic()
+        session.undo(session.view().version)
+        assert settled(session).phase == view.phase
+        session.close()
+        assert seen and time.monotonic() - begin < 3
+    finally:
+        session.close()

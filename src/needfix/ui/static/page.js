@@ -82,6 +82,7 @@ const working = () => view.phase === "working" || busy;
 const complete = () => view.phase === "solved" || view.phase === "opens";
 const checking = () => view.phase === "check"; // only a person can tell whether that is all
 const inSquares = () => view.unit !== null; // the picture goes wrong at a spot, not from a row on
+const unchecked = () => file.kind === "JPEG" && view.size && !view.can_guess && !working();
 const placeOf = (row, column) => (inSquares() ? { row, column } : { row });
 const rowText = (row) => row + 1;
 
@@ -198,6 +199,17 @@ function startOwn() {
   focus = selected.offset;
 }
 
+/* Back to the choices, or to pointing at the picture if there are none. */
+function endOwn() {
+  if (view.choices.length) {
+    select(picked);
+  } else {
+    mode = "choose";
+    selected = null;
+  }
+  draw();
+}
+
 /* Bytes chosen by hand always stay inside of the damaged part. */
 function choose(offset, length) {
   const [first, size] = view.place;
@@ -259,7 +271,7 @@ async function drawPicture() {
   const key = JSON.stringify(query);
   wanted = key;
   $("caption").textContent =
-    complete()
+    complete() && !unchecked()
       ? texts.caption_done
       : shown !== null
         ? say("caption_cut", view.cuts[shown])
@@ -271,8 +283,10 @@ async function drawPicture() {
     if (wanted !== key) return; // something else is to be seen by now
     image.src = address;
     image.hidden = false;
-  } catch {
-    if (wanted === key) image.hidden = true;
+  } catch (error) {
+    if (wanted !== key) return;
+    image.hidden = true;
+    $("caption").textContent = error instanceof Refused ? error.message : texts.lost;
   }
 }
 
@@ -332,15 +346,16 @@ function drawMarks() {
   line.style.top = (broken.row / height) * 100 + "%";
   if (inSquares()) line.style.left = (broken.column / width) * 100 + "%";
   const notch = button("?", "notch ask", () => {});
-  notch.title = where(broken);
-  notch.setAttribute("aria-label", inSquares() ? texts.broken_spot : texts.broken_title);
+  notch.title = known ? where(broken) : texts.point_somewhere;
+  const label = known ? texts.broken_spot : texts.point_somewhere;
+  notch.setAttribute("aria-label", inSquares() ? label : texts.broken_title);
   if (view.can_guess && !working()) {
     /* With the arrow keys the mark goes to another place, and Enter searches there. */
     notch.setAttribute("role", "slider");
     notch.setAttribute("aria-valuemin", "1");
     notch.setAttribute("aria-valuemax", String(height));
     notch.setAttribute("aria-valuenow", String(rowText(broken.row)));
-    notch.setAttribute("aria-valuetext", notch.title);
+    notch.setAttribute("aria-valuetext", where(broken));
     notch.onclick = () => lookAt(broken);
     notch.onkeydown = (event) => {
       const [wide, high] = view.unit ?? [0, 1];
@@ -380,7 +395,7 @@ function drawPanel() {
   const row = element("div", "row");
   const title = element("h2");
   const about = element("p");
-  panel.className = "ask-panel" + (complete() ? " result" : "");
+  panel.className = "ask-panel" + (complete() && !unchecked() ? " result" : "");
   if (working()) {
     const wait = element("div", "work", texts[view.size ? "working" : "working_first"]);
     if (view.broken_row !== null) {
@@ -399,12 +414,18 @@ function drawPanel() {
   const unsure = inSquares() ? texts.ask_unsure_spot : texts.ask_unsure;
   const hint = element("p", "hint", view.unsure ? unsure : elsewhere);
 
+  if (unchecked()) {
+    title.textContent = texts.unchecked;
+    about.textContent = texts.unchecked_about;
+    row.append(button(texts.save, "solid", () => save(false)));
+    panel.replaceChildren(title, about, row, element("p", "keys", texts.original_stays));
+    return;
+  }
   if (complete()) {
     const [passed, total] = view.checks;
     const proven = view.phase === "solved";
     title.textContent = proven ? texts.done : texts.opens;
-    const reason = file.kind === "JPEG" ? texts.opens_unchecked : texts.opens_about;
-    about.textContent = proven ? say("done_about", { passed, total }) : reason;
+    about.textContent = proven ? say("done_about", { passed, total }) : texts.opens_about;
     const log = element("ol", "log");
     view.cuts.forEach((one, index) => {
       const line = element("li");
@@ -430,12 +451,9 @@ function drawPanel() {
     title.textContent = texts.own;
     about.textContent = texts.own_about;
     row.append(button(say("delete_own", selected), "solid", cut));
-    if (view.choices.length) {
-      const back = () => {
-        select(picked);
-        draw();
-      };
-      row.append(button(texts.back_to_choices, "plain", back));
+    if (view.choices.length || view.can_guess) {
+      const back = view.choices.length ? texts.back_to_choices : texts.back_to_picture;
+      row.append(button(back, "plain", endOwn));
     }
     panel.replaceChildren(title, about, row);
     if (!view.can_guess) panel.append(element("p", "hint", texts.own_only));
@@ -673,6 +691,8 @@ function listen() {
       undo();
     } else if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
+    } else if (event.key === "Escape" && mode === "own" && !busy) {
+      if (view.choices.length || view.can_guess) endOwn();
     } else if (/^[0-9]$/.test(event.key) && choosing) {
       select(Number(event.key) - 1);
       draw();

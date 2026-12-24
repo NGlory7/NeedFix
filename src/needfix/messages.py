@@ -72,7 +72,7 @@ OUTSIDE_OF_THE_SCAN = (
 )
 ALREADY_CUT = "Bu baytlar zaten silinmiş."
 CANNOT_GUESS = "Bu tür bir resimde NeedFix aday bulamaz, baytları elle seçebilirsin."
-OUTSIDE_OF_THE_PICTURE = "Böyle bir satır yok."
+OUTSIDE_OF_THE_PICTURE = "Orası resmin dışında."
 CANNOT_PUT_BACK = "Bu baytlar geri konamaz, bitmiş bir bölümde duruyorlar."
 NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
 NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
@@ -117,6 +117,7 @@ UI_TEXTS = {
     "cut_title": "{length} bayt silindi, {place}",
     "broken_title": "Resmin bozulmaya başladığı satır",
     "broken_spot": "Resmin bozulmaya başladığı nokta",
+    "point_somewhere": "Bozuk bir yeri ok tuşlarıyla göster",
     "row": "{row}. satır",
     "spot": "{row}. satır, {column}. sütun",
     "caption_now": "Şimdiye kadarki silmelerle resim böyle görünüyor.",
@@ -160,6 +161,7 @@ UI_TEXTS = {
     "sağlama toplamından kendisi bulur.",
     "delete_own": "Seçilen {length} baytı sil",
     "back_to_choices": "Adaylara dön",
+    "back_to_picture": "Vazgeç, resimde göstereceğim",
     # no way on
     "stuck": "NeedFix buradan sonra ilerleyemedi",
     "stuck_about": "Resim hâlâ bozuk. Son silme yanlış olabilir, ya da bozulma başka bir yerde "
@@ -183,8 +185,10 @@ UI_TEXTS = {
     "opens": "Resmin tamamı açılıyor",
     "opens_about": "Ama dosyanın tamamı kanıtlanamadı: resmin dışındaki bir parça onarılamadı ya "
     "da atlandı. Hangisi olduğunu needfix repair yazar.",
-    "opens_unchecked": "Bu tür bir JPEG'in resim verisi denetlenemiyor, yalnızca başlığına "
-    "bakıldı.",
+    "unchecked": "Resim verisi denetlenemiyor",
+    "unchecked_about": "Bu, resmi birkaç geçişte açan (kademeli) ya da az rastlanan bir JPEG. "
+    "NeedFix böyle dosyaların yalnızca başlığını onarabilir. Resimde bozuk bir yer varsa burada "
+    "düzeltilemez.",
     "done": "Doğrulandı",
     "done_about": "Resim baştan sona açılıyor ve {total} sağlama toplamının {passed} tanesi de "
     "tutuyor.",

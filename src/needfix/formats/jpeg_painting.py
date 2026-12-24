@@ -34,17 +34,17 @@ def paint(data: bytes, box: Box, width: int) -> Image.Image:
                 factor = min(1.0, width / (right - left))
                 # Reading fewer pixels is much faster, but never gives too few of them.
                 image.draft(None, (round(size[0] * factor), round(size[1] * factor)))
-                shown = image.convert("RGB")
+                # Only this part is converted, for a second copy of all would take much memory.
+                if factor == 1:
+                    return image.crop((left, top, right, bottom)).convert("RGB")
+                across, down = image.width / size[0], image.height / size[1]
+                part = left * across, top * down, right * across, bottom * down
+                wanted = round((right - left) * factor), max(1, round((bottom - top) * factor))
+                return image.resize(wanted, Image.Resampling.BOX, part).convert("RGB")
     except NeedFixError:
         raise
     except Exception as error:  # Pillow raises many kinds of errors on damaged files
         raise NeedFixError(messages.NO_PICTURE) from error
-    across, down = shown.width / size[0], shown.height / size[1]
-    part = left * across, top * down, right * across, bottom * down
-    wanted = round((right - left) * factor), max(1, round((bottom - top) * factor))
-    if factor == 1:
-        return shown.crop((left, top, right, bottom))
-    return shown.resize(wanted, Image.Resampling.BOX, part)
 
 
 def _inside(first: int, last: int, size: int) -> tuple[int, int]:
