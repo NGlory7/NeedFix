@@ -16,7 +16,7 @@ from needfix.bench import iter_cases, run_bench, run_repair_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import check_output, read_input, write_output
-from needfix.formats import REPAIRABLE, Outcome, repair
+from needfix.formats import Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
 from needfix.screens import SCREENS, open_session
@@ -28,7 +28,7 @@ EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 EXIT_INTERRUPTED = 130
-_SUFFIXES = {FileType.JPEG: ".jpg", FileType.BMP: ".bmp"}
+_SUFFIXES = {FileType.JPEG: ".jpg", FileType.GIF: ".gif", FileType.BMP: ".bmp"}
 """How the names of repaired files end. All others end with `.png`."""
 _REPAIR_EXIT_CODES = {
     Outcome.VERIFIED: EXIT_OK,
@@ -77,13 +77,11 @@ def _bench(args: argparse.Namespace) -> int:
     _check_jobs(args.jobs)
     _check_jobs(args.search_jobs)
     _check_budget(args.budget)
-    types = REPAIRABLE if args.repair else frozenset(FileType)
     cases = iter_cases(
         args.folder,
         args.seed,
         insertions=args.count,
         limit=args.limit,
-        types=types,
         as_png=args.as_png,
     )
     if args.repair:
@@ -146,8 +144,6 @@ def _repair(args: argparse.Namespace) -> int:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
     result = repair(file_type, data, time.monotonic() + args.budget, args.jobs)
-    if result is None:
-        raise NeedFixError(messages.cannot_repair(file_type))
 
     written = output if result.edits and result.outcome is not Outcome.FAILED else None
     report = _json_bytes(repair_to_json(file_type, result, written))
@@ -175,9 +171,7 @@ def _ui(args: argparse.Namespace) -> int:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
     if identification.best.type not in SCREENS:
-        if identification.best.type in REPAIRABLE:
-            raise NeedFixError(messages.no_screen(identification.best.type))
-        raise NeedFixError(messages.cannot_repair(identification.best.type))
+        raise NeedFixError(messages.no_screen(identification.best.type))
     try:
         from needfix.ui.app import serve
     except ImportError as error:

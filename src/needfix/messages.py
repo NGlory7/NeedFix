@@ -256,10 +256,6 @@ def too_many_pixels(width: int, height: int, limit: int) -> str:
     )
 
 
-def cannot_repair(file_type: FileType) -> str:
-    return f"{file_type.name} dosyaları henüz onarılamıyor."
-
-
 def no_screen(file_type: FileType) -> str:
     return f"Onarım ekranı {file_type.name} için henüz yok. Bunun yerine: needfix repair DOSYA"
 

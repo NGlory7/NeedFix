@@ -236,10 +236,6 @@ def test_never_claims_a_wrong_result(data):
         assert pixels(result.data) == pixels(original)
 
 
-def test_input_is_not_kept_when_nothing_can_be_done():
-    assert repair_any(FileType.GIF, b"GIF89a", time.monotonic() + 1) is None
-
-
 @pytest.mark.parametrize("label", ["IDAT #4", "IEND"])
 def test_split_name_behind_a_damaged_chunk(label):
     original = png()

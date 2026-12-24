@@ -14,7 +14,7 @@ from needfix import messages
 from needfix.corrupt import CorruptionOptions, CorruptionResult, JunkStyle, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import read_input
-from needfix.formats import REPAIRABLE, Outcome, analyze, repair
+from needfix.formats import Outcome, analyze, repair
 from needfix.formats.png import SIGNATURE
 from needfix.identify import FileType, identify
 from needfix.workers import run_all
@@ -98,8 +98,9 @@ class RepairSummary:
 
     @property
     def pictures(self) -> tuple[int, int, float] | None:
-        """How many JPEG pictures are nearly right, how many there are, and the mean share."""
-        cases = [counts for (kind, _), counts in self.counts.items() if kind is FileType.JPEG]
+        """Of those without checksums, how many are nearly right, how many there are, and the mean
+        share of what is right in them."""
+        cases = [counts for (kind, _), counts in self.counts.items() if kind is not FileType.PNG]
         total = sum(counts.total for counts in cases)
         if not total:
             return None
@@ -208,23 +209,21 @@ def _repair_case(task: _RepairTask) -> tuple[BenchCase, RepairCounts, float] | N
     start = time.monotonic()
     result = repair(case.type, case.damaged.data, start + task.budget, task.search_jobs)
     seconds = time.monotonic() - start
-    if result is None:
-        return None
     exact = result.data == case.original
     verified = result.outcome is Outcome.VERIFIED
-    share = right_share(case.original, result.data) if case.type is FileType.JPEG else 0.0
+    share = right_share(case.original, result.data) if case.type is not FileType.PNG else 0.0
     counts = RepairCounts(exact, verified, verified and not exact, 1, share >= _NEARLY, share)
     return case, counts, seconds
 
 
 def _is_proven(case: BenchCase, task: _RepairTask) -> bool:
     """Whether the original is right, as far as its format allows to prove it."""
-    if case.type is FileType.JPEG:
+    if case.type is not FileType.PNG:
         structure = analyze(case.type, case.original)
         return structure.checked and structure.healthy
     start = time.monotonic()
     result = repair(case.type, case.original, start + task.budget, task.search_jobs)
-    return result is not None and not result.edits and result.outcome is Outcome.VERIFIED
+    return not result.edits and result.outcome is Outcome.VERIFIED
 
 
 def run_repair_bench(
@@ -233,7 +232,7 @@ def run_repair_bench(
     """Repair every case: `jobs` at the same time, each one with `search_jobs` processes."""
     counts: dict[tuple[FileType, JunkStyle], RepairCounts] = {}
     seconds = []
-    tasks = (_RepairTask(case, budget, search_jobs) for case in cases if case.type in REPAIRABLE)
+    tasks = (_RepairTask(case, budget, search_jobs) for case in cases)
     for result in run_all(_repair_case, tasks, jobs):
         if result is None:
             continue

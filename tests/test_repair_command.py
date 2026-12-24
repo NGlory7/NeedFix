@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from images import chunk, gif, png
+from images import bmp, chunk, gif, png
 
 from needfix.cli import main
 from needfix.corrupt import CorruptionOptions, corrupt
@@ -135,16 +135,27 @@ def test_report_and_output_must_differ(source, tmp_path):
     assert files(tmp_path) == ["bozuk"]
 
 
-def test_unsupported_type(tmp_path, capsys):
+@pytest.mark.parametrize("make", [gif, bmp])
+def test_healthy_files_of_other_types(make, tmp_path, capsys):
     source = tmp_path / "a"
-    source.write_bytes(gif())
-    assert main(["repair", str(source)]) == 2
-    assert "GIF" in capsys.readouterr().err and files(tmp_path) == ["a"]
+    source.write_bytes(make())
+    assert main(["repair", str(source)]) == 0
+    assert "sağlam görünüyor" in capsys.readouterr().out and files(tmp_path) == ["a"]
+
+
+@pytest.mark.parametrize(("make", "suffix"), [(gif, "gif"), (bmp, "bmp")])
+def test_every_type_has_its_suffix(make, suffix, tmp_path, capsys):
+    source = tmp_path / "a"
+    data = make()
+    source.write_bytes(data[:-40] + b"\x91\x02\x5b\x77\x31" + data[-40:])
+    main(["repair", str(source)])
+    assert suffix.upper() in capsys.readouterr().out
+    assert files(tmp_path) == ["a", f"a.fixed.{suffix}"]
 
 
 def test_type_can_be_forced(source, tmp_path):
     assert main(["repair", str(source), "--type", "png"]) == 0
-    assert main(["repair", str(source), "--type", "gif", "--force"]) == 2
+    assert main(["repair", str(source), "--type", "gif", "--force"]) == 3
 
 
 @pytest.mark.parametrize("budget", ["0", "-1", "nan", "inf"])

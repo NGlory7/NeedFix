@@ -123,10 +123,9 @@ class Endings:
             data, offset, self._screen
         )
 
-    def next_part(self, offset: int) -> int | None:
-        """The first part that does not begin before this place."""
-        number = bisect_left(self._parts, offset)
-        return self._parts[number] if number < len(self._parts) else None
+    def parts_behind(self, offset: int) -> list[int]:
+        """The parts that do not begin before this place."""
+        return self._parts[bisect_left(self._parts, offset) :]
 
     def pictures_behind(self, offset: int) -> int:
         return len(self._pictures) - bisect_left(self._pictures, offset)
