@@ -140,6 +140,8 @@ def _rows_in_file(data: bytes, header: Header, places: Sequence[int]) -> list[in
 class PngSession(Session[_State]):
     """The repair of one PNG file."""
 
+    kind = "PNG"
+
     def __init__(
         self, data: bytes, budget: float = DEFAULT_BUDGET, jobs: int = DEFAULT_JOBS
     ) -> None:
@@ -252,8 +254,10 @@ class PngSession(Session[_State]):
         top: int = 0,
         rows: int | None = None,
         width: int = 1600,
+        left: int = 0,
+        columns: int | None = None,
     ) -> bytes:
-        """The picture as a PNG file, or some rows of it, made smaller if it is wider.
+        """Only whole rows, because a PNG picture breaks from one row on.
 
         The extra bytes, counted in the damaged file, are left out too. Rows that cannot
         be unpacked are transparent.

@@ -165,10 +165,12 @@ def _ui(args: argparse.Namespace) -> int:
     _check_budget(args.budget)
     _check_jobs(args.jobs)
     data = read_input(source)
-    output: Path = args.output or source.with_name(f"{source.stem}.fixed.png")
+    identification = identify(data)
+    best = identification.best
+    suffix = _SUFFIXES.get(best.type, ".png") if best else ".png"
+    output: Path = args.output or source.with_name(f"{source.stem}.fixed{suffix}")
     # Whether another file may be overwritten is asked on the page.
     check_output(output, source=source, force=True)
-    identification = identify(data)
     if identification.best is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED

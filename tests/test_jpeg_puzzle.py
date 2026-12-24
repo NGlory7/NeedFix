@@ -103,6 +103,14 @@ def test_view_belongs_to_the_deletions():
     assert puzzle.view(()).values == puzzle.first.values
 
 
+def test_scan_is_read_even_if_the_time_is_up():
+    data = damaged(jpeg_photo(400, 300), 2, 7)
+    result, puzzle = repair_with_puzzle(data, time.monotonic() - 1, 1)
+    assert puzzle is None and not result.in_time
+    result, puzzle = repair_with_puzzle(data, time.monotonic() - 1, 1, read_anyway=True)
+    assert puzzle and puzzle.deletions == () and not result.in_time
+
+
 def test_stopped_repair_ends_soon():
     data = damaged(jpeg_photo(900, 700), 8, 1)
     begin = time.monotonic()

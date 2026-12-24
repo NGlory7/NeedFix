@@ -215,7 +215,7 @@ def test_ui_without_flask_explains_the_installation(tmp_path, monkeypatch, capsy
     assert 'pip install "flask' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("content", [b"\xff\xd8\xff\xe0 no png", b"nothing known"])
+@pytest.mark.parametrize("content", [b"GIF89a no png", b"BM no png", b"nothing known"])
 def test_ui_refuses_other_files(tmp_path, content, capsys):
     source = tmp_path / "a.jpg"
     source.write_bytes(content)

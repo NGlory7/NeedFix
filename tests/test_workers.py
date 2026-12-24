@@ -52,3 +52,21 @@ def test_the_caller_can_stop_it(jobs):
     with Team(sleep, None, jobs) as team, pytest.raises(StopHereError):
         list(team.map([0.1, 30, 30], stop))
     assert time.monotonic() - begin < 10
+
+
+def test_lost_tasks_are_reported_only_before_the_end(capfd):
+    """If the processes end while a task is being sent, Python tells about it like this."""
+    team = Team(times, 10, 2)
+    queue = team._pool._call_queue
+
+    def lose_a_task():
+        try:
+            raise OSError("handle is closed")
+        except OSError as error:
+            queue._on_queue_feeder_error(error, b"task")
+
+    lose_a_task()
+    assert "handle is closed" in capfd.readouterr().err
+    team.close()
+    lose_a_task()
+    assert capfd.readouterr().err == ""

@@ -79,6 +79,14 @@ class Team[S, T, R]:
         self._pool: ProcessPoolExecutor | None = None
         if jobs > 1:
             self._pool = ProcessPoolExecutor(min(jobs, MAX_JOBS), CONTEXT, _start, (work, shared))
+            self._keep_quiet_in_the_end(self._pool)
+
+    def _keep_quiet_in_the_end(self, pool: ProcessPoolExecutor) -> None:
+        """A task that is still being sent when the processes end is no news for anybody."""
+        queue: Any = getattr(pool, "_call_queue", None)
+        report = getattr(queue, "_on_queue_feeder_error", None)
+        if report:
+            queue._on_queue_feeder_error = lambda error, task: self._pool and report(error, task)
 
     def map(self, tasks: Sequence[T], check: Check) -> Iterator[tuple[int, R]]:
         """The number and the result of every task, in any order.

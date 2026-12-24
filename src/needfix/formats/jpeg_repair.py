@@ -5,12 +5,12 @@ its scan has exactly the blocks that the picture needs.
 """
 
 import io
+import math
 import time
 import warnings
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property
 
 from PIL import Image
 
@@ -27,7 +27,7 @@ from needfix.formats.jpeg_search import (
     LONG_LENGTHS,
     Case,
     Finding,
-    Judge,
+    LazyJudge,
     Spot,
     accepted,
     beside,
@@ -57,17 +57,6 @@ class _TimeUpError(Exception):
     pass
 
 
-class _Judges:
-    """What every process needs. It prepares its tables only when it starts to work."""
-
-    def __init__(self, frame: Frame) -> None:
-        self._frame = frame
-
-    @cached_property
-    def judge(self) -> Judge:
-        return Judge(Layout(self._frame))
-
-
 @dataclass(frozen=True, slots=True)
 class _Task:
     spot: Spot
@@ -78,13 +67,13 @@ class _Task:
     """Look for the exact place of this deletion only."""
 
 
-def _look(judges: _Judges, task: _Task) -> Finding | None:
+def _look(judge: LazyJudge, task: _Task) -> Finding | None:
     if task.exact:
-        return judges.judge.exact(task.spot, task.exact)
-    return judges.judge(task.spot, task.lengths, task.shift, task.instead)
+        return judge.judge.exact(task.spot, task.exact)
+    return judge.judge(task.spot, task.lengths, task.shift, task.instead)
 
 
-type _Looking = Team[_Judges, _Task, Finding | None]
+type _Looking = Team[LazyJudge, _Task, Finding | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +118,7 @@ class _ScanSearch:
     def run(self) -> ScanRepair:
         in_time = True
         looked_healthy = self._case is Case.HEALTHY
-        with Team(_look, _Judges(self._view.layout.frame), self._jobs) as team:
+        with Team(_look, LazyJudge(self._view.layout.frame), self._jobs) as team:
             try:
                 self._search(team)
                 if self._is_worse():
@@ -559,6 +548,20 @@ class JpegPuzzle:
             view = view.changed(offset, length)
         return view
 
+    def fits(self, deletions: Deletions, view: Overview) -> bool:
+        """Whether nothing that can be counted is wrong with these deletions."""
+        return view.healthy and not self.bare_left(deletions)
+
+    def bare_left(self, deletions: Deletions) -> list[int]:
+        """Where an FF without a 00 shows that there is still junk."""
+        bare = self.clean.bare_in_data()
+        return [place for place in bare if not _is_near(place, deletions)]
+
+    def file(self, deletions: Deletions) -> bytes:
+        """The repaired file with these deletions."""
+        edits = _edits(self.data, self.header, self.scan, self.clean, deletions)
+        return apply_edits(self.data, edits)
+
     def in_file(self, offset: int, length: int) -> tuple[int, int]:
         """The place and length of some bytes of the scan in the damaged file."""
         begin, end = _stretch(self.raw, self.clean, offset, length)
@@ -586,11 +589,16 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
 
 
 def repair_with_puzzle(
-    data: bytes, deadline: float, jobs: int = 1, stopped: Callable[[], bool] = never
+    data: bytes,
+    deadline: float,
+    jobs: int = 1,
+    stopped: Callable[[], bool] = never,
+    read_anyway: bool = False,
 ) -> tuple[RepairResult, JpegPuzzle | None]:
     """The same, and what a person needs to go on if the scan can be read.
 
-    `stopped` is asked again and again whether to end before the deadline.
+    `stopped` is asked again and again whether to end before the deadline. With `read_anyway`
+    the scan is read once even if the time is up, for otherwise a person can do nothing.
     """
     now = time.monotonic()
     header = repair_header(data, now + max(0.0, deadline - now) / 4)
@@ -604,7 +612,8 @@ def repair_with_puzzle(
     if not scan.clean:
         return _finished(data, header, scan, check), None
     try:
-        clean, view = scan.read(data, check)
+        reading = _until(math.inf, stopped) if read_anyway else check
+        clean, view = scan.read(data, reading)
     except _TimeUpError:  # not even enough time to read everything once
         return _finished(data, header, scan, check, in_time=False), None
     damaged = bool(header.edits) or not scan.has_end
@@ -619,6 +628,24 @@ def repaired_so_far(puzzle: JpegPuzzle, deletions: Deletions) -> RepairResult:
     return _finished(puzzle.data, puzzle.header, puzzle.scan, go_on, puzzle.clean, done)
 
 
+def _edits(
+    data: bytes, header: HeaderFix, scan: _Scan, clean: Unstuffed | None, deletions: Deletions
+) -> list[Edit]:
+    """All edits in the file, in order."""
+    edits = [*header.edits]
+    if clean and (deletions or clean.bare):
+        raw = data[scan.start : scan.end]
+        edits += _moved(_scan_edits(raw, clean, deletions), scan.start)
+    if not scan.has_end:
+        # A single FF at the end belongs to the marker that is lost.
+        cut = data.endswith(END[:1], scan.start, scan.end)
+        edits.append(Edit.insert(scan.end, END[cut:], "eoi", Evidence.CERTAIN))
+    behind = scan.end + (len(END) if scan.has_end else 0)
+    if behind < len(data):
+        edits.append(Edit.delete(behind, len(data) - behind, "trailing", Evidence.CERTAIN))
+    return sorted(edits, key=lambda edit: (edit.offset, edit.length))
+
+
 def _finished(
     data: bytes,
     header: HeaderFix,
@@ -628,28 +655,18 @@ def _finished(
     done: ScanRepair | None = None,
     in_time: bool = True,
 ) -> RepairResult:
-    """Put the edits of the whole file together and judge the result."""
-    edits, unsolved = [*header.edits], [*header.unsolved]
+    """Judge the result and tell what is left."""
+    unsolved = [*header.unsolved]
     # What cannot be read block by block can only be known to be incomplete.
     doubtful = not scan.clean and not scan.has_end
     if clean and done:
-        raw = data[scan.start : scan.end]
-        if done.deletions or clean.bare or not done.view.healthy:
-            edits += _moved(_scan_edits(raw, clean, done.deletions), scan.start)
         left = _unsolved(done, clean, scan.start, scan.end)
         damaged = header.edits or not scan.has_end or clean.bare or done.deletions
         doubtful = bool(left and damaged)
         unsolved += left
     elif scan.clean:
         unsolved.append(Region("scan", scan.start, scan.end - scan.start, False, None))
-    if not scan.has_end:
-        # A single FF at the end belongs to the marker that is lost.
-        cut = data.endswith(END[:1], scan.start, scan.end)
-        edits.append(Edit.insert(scan.end, END[cut:], "eoi", Evidence.CERTAIN))
-    behind = scan.end + (len(END) if scan.has_end else 0)
-    if behind < len(data):
-        edits.append(Edit.delete(behind, len(data) - behind, "trailing", Evidence.CERTAIN))
-    edits.sort(key=lambda edit: (edit.offset, edit.length))
+    edits = _edits(data, header, scan, clean, done.deletions if done else ())
     repaired = apply_edits(data, edits)
     try:
         outcome = rate(repaired, check)

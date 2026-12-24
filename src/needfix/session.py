@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 
 from needfix import messages
 from needfix.deletions import Deletions
@@ -44,6 +44,8 @@ class Phase(StrEnum):
     OPENS = "opens"
     """The whole picture opens, but something else in the file cannot be proven."""
     SOLVED = "solved"
+    CHECK = "check"
+    """Everything that can be counted is right, and only a person can tell whether that is all."""
 
 
 COMPLETE = (Phase.OPENS, Phase.SOLVED)
@@ -68,6 +70,10 @@ class Cut:
     """Whether it lies in a part that is finished."""
     row: int | None = None
     """The picture row that it belongs to."""
+
+
+type Zoom = tuple[int, int, int, int]
+"""Left, top, width and height of a part of the picture."""
 
 
 def pairs(cuts: Iterable[Cut]) -> Deletions:
@@ -98,6 +104,14 @@ class View:
     can_undo: bool
     can_guess: bool
     error: str | None = None
+    broken_column: int | None = None
+    """Where in the row the picture breaks, if that matters."""
+    unit: tuple[int, int] | None = None
+    """Width and height of the squares that the picture consists of, if that matters."""
+    units_over: float | None = None
+    """How many squares more than it needs the picture has, if bytes cannot be counted."""
+    zoom: Zoom | None = None
+    """The part of the picture where the choices differ, if that is not the whole row."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -110,6 +124,9 @@ class State:
 
 class Session[S: State](ABC):
     """The repair of one file. Every method may be called from any thread."""
+
+    kind: ClassVar[str]
+    """The name of the type of file."""
 
     def __init__(
         self, data: bytes, budget: float = DEFAULT_BUDGET, jobs: int = DEFAULT_JOBS
@@ -200,8 +217,10 @@ class Session[S: State](ABC):
         top: int = 0,
         rows: int | None = None,
         width: int = 1600,
+        left: int = 0,
+        columns: int | None = None,
     ) -> bytes:
-        """The picture as a PNG file, or some rows of it, made smaller if it is wider.
+        """The picture as a PNG file, or a part of it, made smaller if it is wider.
 
         The extra bytes, counted in the damaged file, are left out too.
         """
@@ -257,7 +276,7 @@ class Session[S: State](ABC):
     def _decided(self, version: int) -> S:
         if version != self._version:
             raise StaleError
-        if self._state.phase not in (Phase.ASKING, Phase.STUCK):
+        if self._state.phase not in (Phase.ASKING, Phase.STUCK, Phase.CHECK):
             raise BadActionError(messages.NOT_NOW)
         return self._state
 

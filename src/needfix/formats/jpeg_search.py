@@ -11,12 +11,14 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from functools import cached_property
 from itertools import accumulate
 from math import log2
 from statistics import median
 
 from PIL import Image, ImageChops, ImageMath
 
+from needfix.formats.jpeg import Frame
 from needfix.formats.jpeg_alarm import Alarm, alarms, alarms_for
 from needfix.formats.jpeg_scan import LONGEST_BLOCK, SKIP, Blocks, Layout, Overview
 from needfix.formats.jpeg_strips import Stretch, Strips, bits
@@ -30,6 +32,7 @@ _LOOK_BACK, _LOOK_AHEAD = 300, 110
 _LONGEST_LOOK = 800
 _UNITS_BACK, _UNITS_AHEAD = 8, 3
 _STEPS_BACK = 4
+_FEW_UNITS = 16
 _WIDEST = 400
 """So many units behind the first damaged one are enough to compare."""
 _DOUBT = 100.0
@@ -143,6 +146,8 @@ class Choice:
     """How much better the picture fits then."""
     shift: float | None
     """How many units fewer the scan has then, or None if that is not certain."""
+    change: tuple[int, ...] | None
+    """How the colours behind it change then."""
 
 
 class Case(Enum):
@@ -284,10 +289,13 @@ def around(view: Overview, unit: int, scales: Scales) -> list[tuple[Spot, range]
             break
         in_front.append((before, LENGTHS))
         spot = before
+    # With more junk close behind, only the next few units tell which deletion is right.
+    short = min(here.units, here.visible - here.first + _FEW_UNITS)
     behind = beside(view, here, True)
     inside = behind is not None and here.first < behind.first < part_end
     return [
         (here, LENGTHS),
+        (replace(here, units=short), LENGTHS),
         *in_front[:1],
         (here, LONG_LENGTHS),
         *([(behind, LENGTHS)] if behind and inside else []),
@@ -445,7 +453,8 @@ class Judge:
         ways: dict[object, Choice] = {}
         for mark in marks:
             guess, gain = mark.guess, mark.before - mark.after
-            choice = Choice(spot.offset + guess.offset, guess.length, gain, search.shift(guess))
+            moved, change = search.shift(guess), search.change(guess)
+            choice = Choice(spot.offset + guess.offset, guess.length, gain, moved, change)
             ways.setdefault(search.way(guess), choice)
         return list(ways.values())[:most]
 
@@ -609,6 +618,17 @@ class Judge:
         for rating, seam in zip(ratings, seams, strict=True):
             rating[:] = [a + b for a, b in zip(rating, seam, strict=True)]
         return ratings, seams
+
+
+class LazyJudge:
+    """What every process needs. It prepares its tables only when it starts to work."""
+
+    def __init__(self, frame: Frame) -> None:
+        self._frame = frame
+
+    @cached_property
+    def judge(self) -> Judge:
+        return Judge(Layout(self._frame))
 
 
 def _every(image: Image.Image, wide: int, high: int, x: int, y: int) -> Image.Image:
@@ -868,6 +888,10 @@ class _Search:
         if path.joins < 0:
             return None
         return (path.joins - guess.index - path.count) / self._layout.kinds
+
+    def change(self, guess: _Guess) -> tuple[int, ...] | None:
+        """The same, or None if its path joins nothing."""
+        return self._change(guess) if guess.path.joins >= 0 else None
 
     def _change(self, guess: _Guess) -> tuple[int, ...]:
         """How the colours of the main path change where the path of a guess joins it."""

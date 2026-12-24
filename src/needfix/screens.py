@@ -3,11 +3,15 @@
 from needfix import messages
 from needfix.errors import NeedFixError
 from needfix.identify import FileType
+from needfix.jpeg_session import JpegSession
 from needfix.png_session import PngSession
 from needfix.session import DEFAULT_BUDGET, AnySession
 from needfix.workers import DEFAULT_JOBS
 
-_SESSIONS = {FileType.PNG: PngSession}
+_SESSIONS: dict[FileType, type[AnySession]] = {
+    FileType.PNG: PngSession,
+    FileType.JPEG: JpegSession,
+}
 SCREENS = frozenset(_SESSIONS)
 """The types of files that a person can repair together with the engine."""
 

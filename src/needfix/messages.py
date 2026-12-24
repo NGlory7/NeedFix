@@ -66,10 +66,14 @@ TIME_IS_UP = (
 NOT_NOW = "Arama sürerken bu yapılamaz."
 NOTHING_TO_CUT = "Bu dosyada elle silinebilecek bir yer kalmadı."
 OUTSIDE_OF_THE_CHUNK = "Seçilen baytlar bozuk bölümün dışında."
+OUTSIDE_OF_THE_SCAN = (
+    "Seçilen baytlar silinemez: resim verisinin dışındalar ya da bir yeniden başlatma "
+    "işaretine denk geliyorlar."
+)
 ALREADY_CUT = "Bu baytlar zaten silinmiş."
 CANNOT_GUESS = "Bu tür bir resimde NeedFix aday bulamaz, baytları elle seçebilirsin."
 OUTSIDE_OF_THE_PICTURE = "Böyle bir satır yok."
-CANNOT_PUT_BACK = "Bu baytlar geri konamaz, sağlaması tutan bir bölümde duruyorlar."
+CANNOT_PUT_BACK = "Bu baytlar geri konamaz, bitmiş bir bölümde duruyorlar."
 NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
 NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
 TOO_LARGE_TO_SHOW = "Resim önizleme için çok büyük."

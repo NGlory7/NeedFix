@@ -87,7 +87,7 @@ def test_junk_far_in_front_of_the_place():
         for spot, _ in around(view, unit, usual_differences(view))
     ]
     assert any(first <= 4000 <= last for first, last in places)
-    assert len(places) == len(set(places)) + 1  # one of them is searched for long pieces, too
+    assert len(places) == len(set(places)) + 2  # one is searched in three ways
 
 
 @pytest.mark.parametrize("part", [0, 1, 10, 0.5, 0.99, 1.0, 2.0])
