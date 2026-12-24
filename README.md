@@ -6,8 +6,9 @@ NeedFix takes an image file whose bytes have been mixed with junk, works out
 what kind of file it is, finds the damage and repairs it. The idea comes from a CTF
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
-**Status:** early development. NeedFix repairs PNG and JPEG files with a damaged header and
-junk inside. Where there is too much junk, it asks you which deletion is right.
+**Status:** early development. NeedFix repairs PNG, JPEG, GIF and BMP files with a damaged
+header and junk inside. Where there is too much junk in a PNG or JPEG file, it asks you which
+deletion is right.
 
 ![The repair screen: a half unpacked picture, deletions to choose from, and the bytes](docs/images/ekran.jpg)
 
@@ -32,6 +33,7 @@ junk inside. Where there is too much junk, it asks you which deletion is right.
 | 0.8 | JPEG repair, guided by the picture |
 | 0.9 | The repair screen for JPEG files |
 | 0.10 | GIF and BMP repair |
+| 0.11 | The repair screen for GIF and BMP files |
 
 ## Install
 
@@ -60,7 +62,8 @@ It says that the signature is complete once 3 junk bytes are skipped, and lists
 the structures found in the rest of the file. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
 
-`needfix repair FILE` repairs a PNG or JPEG file and writes the result to a new file:
+`needfix repair FILE` repairs a PNG, JPEG, GIF or BMP file and writes the result to a new
+file:
 
 ```
 > needfix repair bozuk
@@ -77,7 +80,7 @@ result (`Sonuç`) is one of these:
 | Result | Meaning | Exit code |
 |---|---|---|
 | DOĞRULANDI (verified) | Every checksum is right and the picture opens | 0 |
-| AÇILIYOR (opens) | The picture opens, but something could not be proven, such as a chunk that was left out. JPEG files never get more than this | 0 |
+| AÇILIYOR (opens) | The picture opens, but something could not be proven, such as a chunk that was left out. JPEG, GIF and BMP files never get more than this | 0 |
 | KISMİ (partial) | Only a part of the picture opens or is in its place; the unsolved places are listed | 1 |
 | BAŞARISIZ (failed) | Nothing of the picture opens; no file is written | 3 |
 
@@ -143,6 +146,32 @@ Known limits:
   because there is too little to compare. Bytes can still be chosen by hand.
 - Several pieces of junk inside one of the tables in the header cannot be solved.
 
+### GIF and BMP files
+
+Neither has a checksum, but both tell more than a JPEG. In a **BMP** file the size of the
+picture says how many bytes there have to be. Behind a piece of junk the rows are shifted, and
+exactly one row shows it, because it does not fit to the one above. NeedFix works out for every
+place and length how much a deletion would help and takes those that help most and add up to
+the surplus. Numbers in a damaged header are worked out again from each other.
+
+In a **GIF** file the pixels come in blocks of equal length with that length in front. So the
+place of the next length tells in which block the junk is and how much of it. Inside the block
+most deletions lead to impossible codes. Among the others NeedFix takes the one whose picture
+has the right number of pixels and is the smoothest. All pictures of an animation are repaired.
+
+`AÇILIYOR` means for both that the size of the picture is exactly right.
+
+Known limits:
+
+- The size may be right although a part of the picture is shifted by a few pixels. So have a
+  look at the repaired picture.
+- Deletions may be a byte or two off where junk and picture look alike. This is hardly ever
+  visible, but the file is then not the same byte for byte.
+- Junk among the colours of a GIF is hard to place, so some colours may stay wrong.
+- Compressed BMP files, those with the 12-byte header of OS/2, and GIF files whose blocks have
+  different lengths get only their header repaired, or nothing at all.
+- The repair screen does not know these two types yet.
+
 ### The repair screen
 
 `needfix ui FILE` opens the repair of a PNG or JPEG file in the browser. NeedFix first tries
@@ -173,8 +202,8 @@ elsewhere, and does not answer without the secret key in its address. The input 
 as it is; the result is written to `<name>.fixed.png` or `<name>.fixed.jpg` when you save it.
 Ctrl+C in the terminal closes the screen.
 
-`needfix scan FILE` shows which chunks of a PNG file or segments of a JPEG file are damaged
-and, where the file reveals it, how many bytes too many they hold:
+`needfix scan FILE` shows which parts of a file are damaged and, where the file reveals it, how
+many bytes too many they hold:
 
 ```
 > needfix scan bozuk
@@ -192,8 +221,7 @@ Parçalar : 1/3 sağlam
 Repeated bytes in damaged chunks are listed as hints, never as proof. Add
 `--report R.json` for JSON output and `--type png` to skip recognition. The exit
 code is 0 when everything is healthy, 1 when it is not or cannot be checked, and
-3 when the type is not recognised. GIF and BMP are recognised, but their structure is not
-checked yet.
+3 when the type is not recognised.
 
 Known limits:
 
@@ -203,6 +231,8 @@ Known limits:
   itself. A PNG with a whole `IDAT` chunk missing is still reported as healthy.
 - In a JPEG file the segments and the number of blocks are checked. Junk that only changes
   colours is not noticed here, but `repair` looks for it.
+- In a GIF file the number of pixels is checked, and in a BMP file the size. Bytes that were
+  overwritten are not noticed.
 
 `needfix corrupt FILE --seed N` damages a healthy file on purpose. It writes
 `<name>.corrupt` without an image extension, plus a `.truth.json` file that
@@ -214,8 +244,9 @@ bytes and a damaged header, once per kind of junk) and reports how many are stil
 recognised.
 
 With `--repair` it measures the repair instead. `--count` sets the number of
-insertions and `--limit` the number of files. JPEG files are also compared by what is seen:
-how many pictures are at least 95 % right.
+insertions and `--limit` the number of files. JPEG, GIF and BMP files are also compared by what
+is seen: how many pictures are at least 95 % right. `--as gif --size 420` turns every image into
+a GIF of at most 420 pixels first; `png` and `bmp` work as well.
 
 ### Measured repair
 
@@ -280,6 +311,22 @@ alone, 5 processes for each file):
 
 This person knew the original picture. You do not, so expect less. Most of the files that were
 left had several pieces of junk within one row.
+
+GIF and BMP files are judged by what is seen, too. 34 photos were turned into files of
+at most 420 pixels (`bench --as`, 2026-12-25, seed 1, a damaged header, junk of 4-20 bytes, 60
+seconds for each file). The real files are 31 different GIF files of
+3-400 KB from installed programs, most of them small drawings and animations.
+
+| Insertions per file | Photos as BMP | Photos as GIF | Real GIF files |
+|---|---|---|---|
+| 1 | 102/102 | 102/102 | 88/93 |
+| 3 | 101/102 | 100/102 | 79/93 |
+| 10 | 92/102 | 85/102 | 48/93 |
+
+A BMP file took up to 4 seconds and a GIF file mostly 1 to 20, both with a single process. Of
+245 real GIF files that ended with `AÇILIYOR`, 215 were right. None of 369 healthy GIF and 234
+healthy BMP files lost anything but 9 bytes behind the end of one of them. The rules were
+chosen with pictures from the same sets, so expect less on others.
 
 ### Measured recognition
 

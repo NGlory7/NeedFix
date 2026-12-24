@@ -6,8 +6,8 @@ NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü
 hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle silinerek
 çözüldüğü bir CTF sorusundan geldi.
 
-**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG ve JPEG
-dosyalarını onarır. Çöp çoksa hangi silmenin doğru olduğunu sana sorar.
+**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG, JPEG, GIF
+ve BMP dosyalarını onarır. PNG ve JPEG'de çöp çoksa hangi silmenin doğru olduğunu sana sorar.
 
 ![Onarım ekranı: solda yarısı açılmış resim, sağda aday silmeler, altta baytlar](docs/images/ekran.jpg)
 
@@ -32,6 +32,7 @@ dosyalarını onarır. Çöp çoksa hangi silmenin doğru olduğunu sana sorar.
 | 0.8 | JPEG'in resme bakarak onarımı |
 | 0.9 | JPEG için onarım ekranı |
 | 0.10 | GIF ve BMP onarımı |
+| 0.11 | GIF ve BMP için onarım ekranı |
 
 ## Kurulum
 
@@ -59,7 +60,8 @@ Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kala
 bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
 
-`needfix repair DOSYA`, bir PNG veya JPEG dosyasını onarır ve sonucu yeni bir dosyaya yazar:
+`needfix repair DOSYA`, bir PNG, JPEG, GIF veya BMP dosyasını onarır ve sonucu yeni bir dosyaya
+yazar:
 
 ```
 > needfix repair bozuk
@@ -73,7 +75,7 @@ Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
 | Sonuç | Anlamı | Çıkış kodu |
 |---|---|---|
 | DOĞRULANDI | Bütün sağlama toplamları tutuyor ve görsel açılıyor | 0 |
-| AÇILIYOR | Görsel açılıyor, ama kanıtlanamayan bir şey var; örneğin bir parça atlandı. JPEG en fazla bunu alır | 0 |
+| AÇILIYOR | Görsel açılıyor, ama kanıtlanamayan bir şey var; örneğin bir parça atlandı. JPEG, GIF ve BMP en fazla bunu alır | 0 |
 | KISMİ | Görselin yalnızca bir kısmı açılıyor ya da yerinde; çözülemeyen yerler listelenir | 1 |
 | BAŞARISIZ | Görselin hiçbir kısmı açılmıyor, dosya yazılmaz | 3 |
 
@@ -137,6 +139,32 @@ Bilinen sınırlar:
   onarım ekranı aday bulamaz. Baytlar yine elle seçilebilir.
 - Başlıktaki tablolardan birine birden çok çöp girmişse o tablo çözülemez.
 
+### GIF ve BMP dosyaları
+
+İkisinde de sağlama toplamı yoktur, ama JPEG'den daha çok ipucu verirler. **BMP**'de resmin
+boyu kaç bayt olması gerektiğini söyler. Çöpten sonra satırlar kayar ve bunu tam olarak tek bir
+satır gösterir, çünkü üstündekine uymaz. NeedFix her yer ve her uzunluk için silmenin ne
+kazandıracağını hesaplar; en çok kazandıran ve toplamı fazlalığa eşit olan silmeleri seçer.
+Bozuk başlıktaki sayılar birbirinden yeniden hesaplanır.
+
+**GIF**'te pikseller eşit uzunlukta bloklar hâlinde durur ve her bloğun başında uzunluğu yazar.
+Bu yüzden bir sonraki uzunluğun yeri, çöpün hangi blokta ve kaç bayt olduğunu söyler. Bloğun
+içinde silmelerin çoğu imkânsız kodlara yol açar. Kalanlardan, piksel sayısı tam ve resmi en
+düzgün olan seçilir. Animasyonların bütün kareleri onarılır.
+
+İkisinde de `AÇILIYOR`, resmin boyunun tam tuttuğu anlamına gelir.
+
+Bilinen sınırlar:
+
+- Resmin bir bölümü birkaç piksel kaymışken de boy tutabilir. Bu yüzden onarılan resme kendin
+  de bak.
+- Çöp ile resmin birbirine benzediği yerde silme bir iki bayt kayabilir. Bu neredeyse hiç
+  görünmez, ama dosya o zaman bayt bayt aynı olmaz.
+- GIF'in renklerinin arasına giren çöpün yeri zor bulunur, birkaç renk yanlış kalabilir.
+- Sıkıştırılmış BMP'lerde, OS/2'nin 12 baytlık başlığını taşıyanlarda ve blokları farklı
+  uzunlukta olan GIF'lerde yalnızca başlık onarılır ya da hiçbir şey yapılamaz.
+- Onarım ekranı bu iki türü henüz tanımıyor.
+
 ### Onarım ekranı
 
 `needfix ui DOSYA`, bir PNG veya JPEG dosyasının onarımını tarayıcıda açar. NeedFix önce kendi
@@ -167,8 +195,8 @@ Ekran yalnızca senin bilgisayarında çalışır: hiçbir şeyi internete gönd
 sen kaydedince `<ad>.fixed.png` ya da `<ad>.fixed.jpg` olarak yazılır. Kapatmak için komut
 penceresinde Ctrl+C'ye bas.
 
-`needfix scan DOSYA`, bir PNG dosyasında hangi parçaların, bir JPEG dosyasında hangi
-bölümlerin bozuk olduğunu ve dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
+`needfix scan DOSYA`, bir dosyanın hangi parçalarının bozuk olduğunu ve dosyadan anlaşılıyorsa
+kaç fazla bayt içerdiklerini gösterir:
 
 ```
 > needfix scan bozuk
@@ -186,7 +214,7 @@ Parçalar : 1/3 sağlam
 Bozuk parçalardaki tekrar eden baytlar ipucu olarak listelenir, kanıt sayılmaz.
 `--report R.json` sonucu JSON olarak da yazar, `--type png` tür tanımayı atlar.
 Çıkış kodu her şey sağlamsa 0, bozuksa veya denetlenemiyorsa 1, tür tanınmazsa 3
-olur. GIF ve BMP tanınır, ama yapıları henüz denetlenmez.
+olur.
 
 Bilinen sınırlar:
 
@@ -196,6 +224,7 @@ Bilinen sınırlar:
   denetlenmez. Bir `IDAT` parçası tamamen silinmiş PNG hâlâ sağlam görünür.
 - JPEG'de bölümler ve blok sayısı denetlenir. Yalnızca rengi değiştiren çöp burada fark
   edilmez, ama `repair` ona da bakar.
+- GIF'te piksel sayısı, BMP'de dosyanın boyu denetlenir. Üzerine yazılmış baytlar fark edilmez.
 
 `needfix corrupt DOSYA --seed N`, sağlam bir dosyayı bilerek bozar. Görsel
 uzantısı olmayan `<ad>.corrupt` dosyasını ve yapılan her değişikliği kaydeden
@@ -206,7 +235,9 @@ ilk 10 bayttan 1-4 tanesini de değiştirir.
 bozuk başlık, her çöp türüyle bir kez) ve kaçının hâlâ tanındığını gösterir.
 
 `--repair` ile onarımı ölçer. `--count` eklenen çöp sayısını, `--limit` dosya sayısını
-belirler. JPEG dosyaları görünene göre de karşılaştırılır: kaç resmin en az %95'i doğru.
+belirler. JPEG, GIF ve BMP dosyaları görünene göre de karşılaştırılır: kaç resmin en az %95'i
+doğru. `--as gif --size 420` her görseli önce en çok 420 piksellik bir GIF'e çevirir; `png` ve
+`bmp` de yazılabilir.
 
 ### Ölçülen onarım başarısı
 
@@ -270,6 +301,22 @@ en çok üç kez gösterdi ve resmi en uzağa kadar düzelten adayı seçti (`to
 
 Bu kullanıcı özgün resmi biliyordu. Sen bilmeyeceğin için daha düşük oran bekle. Kalan
 dosyaların çoğunda aynı satıra birkaç çöp düşmüştü.
+
+GIF ve BMP de görünene göre değerlendirilir. 34 fotoğraf en çok 420 piksellik dosyalara
+çevrildi (`bench --as`, 2026-12-25, seed 1, bozuk başlık, 4-20 baytlık çöpler, dosya başına 60
+saniye). Gerçek dosyalar, kurulu programlardan 3-400 KB'lık 31 farklı
+GIF'tir; çoğu küçük çizim ve animasyondur.
+
+| Dosya başına çöp | BMP'ye çevrilen fotoğraflar | GIF'e çevrilen fotoğraflar | Gerçek GIF dosyaları |
+|---|---|---|---|
+| 1 | 102/102 | 102/102 | 88/93 |
+| 3 | 101/102 | 100/102 | 79/93 |
+| 10 | 92/102 | 85/102 | 48/93 |
+
+Bir BMP en çok 4 saniye, bir GIF çoğunlukla 1-20 saniye sürdü; ikisi de tek işlemle.
+`AÇILIYOR` ile biten 245 gerçek GIF'in 215'i doğruydu. Sağlam 369 GIF ve 234 BMP'nin hiçbiri
+değişmedi; yalnızca birinin sonundaki 9 fazla bayt silindi. Kurallar aynı görsellerle seçildi,
+bu yüzden başka görsellerde daha düşük oran beklenmelidir.
 
 ### Ölçülen tanıma başarısı
 

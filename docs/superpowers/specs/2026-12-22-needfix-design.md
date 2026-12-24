@@ -154,8 +154,9 @@ AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG re
 
 ### GIF ve BMP
 
-- **GIF:** Alt blok uzunlukları ve LZW'nin ürettiği piksel sayısı denetlenir.
-- **BMP:** Sıkıştırma olmadığı için fazlalığın miktarı bilinir ama yeri çoğu zaman kanıtlanamaz. Motor, satırların kaymaya başladığı yeri önerir, kararı büyük ölçüde kullanıcı ekranda verir.
+- **GIF:** Resmin verisi eşit uzunlukta bloklar hâlinde durur. Bir sonraki uzunluk baytının yeri, çöpün hangi blokta ve kaç bayt olduğunu söyler. Bloğun içindeki yer LZW ile bulunur: silmelerin çoğu imkânsız kod üretir. Kalanlar, piksellerin üst satıra uyumuna göre sıralanır; iki çöp arasındaki her bölümün kayması ayrıca düzeltilir. Animasyonda kareler tek tek onarılır.
+- **BMP:** Sıkıştırma olmadığı için fazlalığın toplamı bilinir. Bir çöpün izi, tam olarak arkasındaki tek satır boyunda görülür ve öteki çöplerden bağımsızdır. Bu yüzden her yer ve uzunluk için kazanç hesaplanır, toplamı fazlalığa eşit olan en kazançlı silme kümesi seçilir (2026-12-25'te, planda yazan satır satır izlemenin yerine; daha doğru ve hızlı çıktı). Başlıktaki sayılar birbirinden yeniden hesaplanır.
+- **AÇILIYOR** için GIF'te bütün karelerin piksel sayısı tam ve bitiş kodu yerinde, BMP'de dosyanın boyu tam olmalıdır. Sıkıştırılmış (RLE) BMP ve 12 baytlık OS/2 başlığı kapsam dışıdır; blokları eşit uzunlukta olmayan GIF onarılamaz.
 
 ## 7. Komutlar
 
@@ -253,6 +254,10 @@ Girdi güvenilmeyen dosyadır.
 | Düz JPEG, 1 dağınık ekleme, resmin en az %95'i doğru | ≥ %90 |
 | Düz JPEG, 3 dağınık ekleme, resmin en az %95'i doğru | ≥ %75 |
 | Düz JPEG, 10 dağınık ekleme, resmin en az %95'i doğru | ≥ %50 |
+| BMP'ye çevrilmiş fotoğraf, 1 / 3 / 10 ekleme, resmin en az %95'i doğru | ≥ %95 / %85 / %40 |
+| GIF'e çevrilmiş fotoğraf, 1 / 3 / 10 ekleme, resmin en az %95'i doğru | ≥ %95 / %75 / %35 |
+| Gerçek GIF, 1 / 3 ekleme, resmin en az %95'i doğru | ≥ %90 / %55 |
+| Sağlam GIF ve BMP'nin değiştirilmesi | 0 |
 
 **Ölçüm profili:** En az 100 görsel, 5 KB–2 MB arası. Eklemeler 4–20 bayt, konumları dosya genelinde rastgele, seed sabit; böylece sonuçlar tekrar üretilebilir. İçerikler karışıktır: rastgele baytlar, herhangi bir baytın tekrarı ve tekrar eden desenler. Sonuçlar içerik türüne göre ayrı da raporlanır, böylece motorun tek bir çöp türüne göre ayarlanıp ayarlanmadığı görülür.
 
@@ -263,6 +268,8 @@ Girdi güvenilmeyen dosyadır.
 **Faz 5a sonunda ölçülen** (dosya başına 8 işlem, 60 sn; 700 piksellik 17 fotoğraf ve 20–500 KB'lık 12 başka JPEG, üç çöp türü, bozuk başlık): 1 ekleme 82/87 (%94), 3 ekleme 72/87 (%83), 10 ekleme 41/87 (%47; fotoğraflarda %55, ötekilerde %36). 10 eklemedeki %50 hedefi bu yüzden yalnızca fotoğraflarda tuttu, büyük olasılıkla küçük dosyalarda çöpler birbirine çok yakın düştüğü için. 275 sağlam dosyanın hiçbiri değişmedi. 20.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok.
 
 **Faz 5b sonunda ölçülen** (özgün resmi bilen taklit kullanıcı, `tools/try_screen.py`; önce 20 sn otomatik, dosya başına 5 işlem): 12 gerçek JPEG × 3 çöp türünde 3 eklemede 27/36 → 34/36, 10 eklemede 10/36 → 31/36; 10 fotoğraf × 3 çöp türünde 10 eklemede 16/30 → 23/30. Bir sorunun hazırlanması ortanca 1,5–2,6 sn, en çok 5,9 sn. 254 sağlam dosyada değişiklik yok, 20.000 rastgele dosyada çökme yok; `needfix repair` JPEG'de v0.8.0 ile aynı sonuçları verir.
+
+**Faz 6a sonunda ölçülen** (dosya başına tek işlem, 60 sn; en çok 420 piksele küçültülmüş 34 fotoğraf ve kurulu programlardan 31 farklı gerçek GIF, üç çöp türü, bozuk başlık): BMP'ye çevrilmiş fotoğraflarda 1 / 3 / 10 eklemede 102 / 101 / 92 (102'de), GIF'e çevrilmişlerde 102 / 100 / 85 (102'de), gerçek GIF'lerde 88 / 79 / 48 (93'te). Bütün hedefler aşıldı. `AÇILIYOR` ile biten 245 gerçek GIF'in 215'i doğruydu. 369 sağlam GIF ve 234 sağlam BMP'de tek değişiklik, birinin sonundaki 9 fazla baytın silinmesi.
 
 ## 12. Fazlar
 
@@ -279,7 +286,9 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 7 | Hızlı arama ve ekran, `ui` (kullanıcının kararıyla öne alındı) | v0.7.0 |
 | 5a | JPEG'in otomatik onarımı | v0.8.0 |
 | 5b | JPEG'in onarım ekranı | v0.9.0 |
-| 6 | GIF ve BMP onarımı | v0.10.0 |
+| 6a | GIF ve BMP'nin otomatik onarımı | v0.10.0 |
+| 6b | GIF ve BMP için onarım ekranı | v0.11.0 |
+| 9 | Kolay kullanım (kullanıcının 25 Aralık'taki isteğiyle eklendi) | v0.12.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler
