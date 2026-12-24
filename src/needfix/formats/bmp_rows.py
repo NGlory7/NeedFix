@@ -1,0 +1,372 @@
+"""Find junk between the rows of a picture that is not compressed.
+
+Behind a piece of junk all bytes stand a few places too far on. But the rows there are shifted
+like the ones above them, so they fit to each other again. Only one row length behind the piece
+shows it: there every byte fits to the row above if the piece is left out, and does not if it
+stays. So for every place and every length it can be said how much the picture gains, and that
+does not depend on the other pieces. How many bytes there are too many is known. The pieces
+that gain most and together have as many bytes are the junk.
+"""
+
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from itertools import accumulate
+from operator import sub
+from statistics import median
+
+from PIL import Image, ImageChops, ImageMath
+
+from needfix.deletions import Deletions
+from needfix.formats.bmp import Info
+from needfix.search import never
+
+LONGEST_JUNK = 64
+"""Longer pieces are only found if there is no other one."""
+_MOST_GONE = 2048
+"""If there are more bytes too many, something was hidden behind the picture."""
+_SCALE = 6
+_SCALED = bytes(min(255, _SCALE * value) for value in range(256))
+"""Weights are bytes, so small differences are made larger first."""
+_CAPPED = bytes(min(value, 24) for value in range(256))
+"""An edge in the picture may be of any height, so it counts no more than that."""
+_CALM = 0.5
+"""Added to what is usual, for otherwise nothing could differ in a plain area."""
+_AREAS, _ROWS_OF_AN_AREA = 32, 8
+_PARTS = 32
+"""The gain is worked out for so many places in a row at first, and then exactly near them."""
+_BLOCK = 1 << 21
+"""So many bytes are looked at in one go."""
+_PIECE, _PIECE_AND_MORE = 160.0, 0.1
+"""What a piece of junk costs, also as a share of what a row usually costs."""
+_SHORT = 2.0
+"""Slanted lines also fit better after a small shift, so short pieces need more evidence."""
+_HIDDEN = 0.2
+"""What bytes behind the picture cost that the header does not know of, in pieces."""
+_MOST_CUTS = 2000
+_MOST_NEIGHBOURS = 12
+_MOST_IN_A_ROW = 3
+_MOST_BEHIND = 10.0
+"""So many pieces less than the best way another one may gain to be followed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Way:
+    """The places are counted from the first pixel in the damaged file."""
+
+    deletions: Deletions
+    trailing: int
+    """Bytes behind the picture."""
+    finished: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Cut:
+    place: int
+    length: int
+    gain: float
+    """How much better the picture fits, without what a piece costs."""
+
+    @property
+    def end(self) -> int:
+        return self.place + self.length
+
+
+type _Chain = tuple[_Chain, _Cut] | None
+type _Chains = dict[int, tuple[float, _Chain]]
+"""For every number of bytes left out the best pieces and what they gain."""
+
+
+def shades(info: Info) -> bytes | None:
+    """What to compare instead of a byte that stands for one or more colours."""
+    if info.depth > 8:
+        return None
+    colours = [info.palette[i : i + 3] for i in range(0, len(info.palette), 4)]
+    bright = [(c[0] + 5 * c[1] + 2 * c[2]) // 8 if len(c) == 3 else 0 for c in colours]
+    bright += [0] * (256 - len(bright))
+    pixels, mask = 8 // info.depth, (1 << info.depth) - 1
+    return bytes(
+        sum(bright[value >> shift & mask] for shift in range(0, 8, info.depth)) // pixels
+        for value in range(256)
+    )
+
+
+def _cuts_in(chain: _Chain) -> list[_Cut]:
+    found = []
+    while chain:
+        chain, cut = chain
+        found.append(cut)
+    return found[::-1]
+
+
+def _picture(rows: bytes, width: int) -> Image.Image:
+    return Image.frombytes("L", (width, len(rows) // width), rows)
+
+
+def _weights(above: bytes, rows: bytes, stride: int) -> bytes:
+    """For every byte what a difference to the one above it counts there.
+
+    Where the picture is calm, small differences say more than large ones in a pattern.
+    """
+    usual = ImageChops.difference(_picture(above, stride), _picture(rows, stride)).convert("F")
+    height = len(rows) // stride
+    areas = min(_AREAS, max(1, stride // 8)), max(1, height // _ROWS_OF_AN_AREA)
+    small = usual.resize(areas, Image.Resampling.BOX)
+    factors = small.point(lambda value: value * 1.0 + _CALM)
+    weights = ImageMath.lambda_eval(
+        lambda of: of["min"](of["calm"] * 255 / of["usual"], 255), usual=factors, calm=_CALM
+    )
+    large = weights.resize((stride, height), Image.Resampling.BILINEAR)
+    whole: bytes = large.convert("L").tobytes()
+    return whole
+
+
+class _Rows:
+    def __init__(self, data: bytes, info: Info, stopped: Callable[[], bool]) -> None:
+        table = shades(info)
+        surplus = len(data) - info.size
+        self._data = data[: info.size + min(surplus, _MOST_GONE)]
+        if table:
+            self._data = self._data.translate(table)
+        self._stride, self._height, self._size = info.stride, info.height, info.size
+        self._most = len(self._data) - info.size
+        self._expected = surplus - info.extra
+        self._stopped = stopped
+        self._parts = min(_PARTS, info.stride)
+        self._rows = max(1, _BLOCK // info.stride)
+        """So many rows are looked at in one go."""
+        self._weights = bytes(info.stride)
+        self._piece = _PIECE + _PIECE_AND_MORE * self._weigh()
+
+    def _weigh(self) -> float:
+        """Set the weight of every byte, and return what a row usually costs."""
+        stride, parts = self._stride, self._parts
+        weights, costs = [], [0.0]
+        for first in range(1, self._height, self._rows):
+            if self._stopped():
+                break
+            last = min(self._height, first + self._rows)
+            begin, end = first * stride, last * stride
+            above, rows = self._data[begin - stride : end - stride], self._data[begin:end]
+            weights.append(_weights(above, rows, stride))
+        whole = b"".join(weights)
+        whole = whole[:stride] + whole or b"\xff"
+        self._weights = whole.ljust(len(self._data), whole[-1:])
+        for first in range(1, self._height, self._rows):
+            if self._stopped():
+                break
+            rows_of = self._sums(first, min(self._height, first + self._rows), 0)
+            costs += [sum(rows_of[i : i + parts]) for i in range(0, len(rows_of), parts)]
+        return median(costs)
+
+    def _costs(self, begin: int, end: int, gone: int) -> bytes:
+        """How badly every byte fits to the one above it, if so many were left out between."""
+        first, last = max(begin, self._stride + gone), min(end, len(self._data))
+        if last <= first:
+            return bytes(end - begin)
+        size, above = last - first, first - self._stride - gone
+        one, other = self._data[first:last], self._data[above : above + size]
+        difference = ImageChops.difference(_picture(one, size), _picture(other, size))
+        scaled = _picture(difference.tobytes().translate(_SCALED), size)
+        weights = _picture(self._weights[first:last], size)
+        costs = ImageChops.multiply(scaled, weights).tobytes().translate(_CAPPED)
+        return bytes(first - begin) + costs + bytes(end - last)
+
+    def _sums(self, first: int, last: int, gone: int) -> list[float]:
+        """The costs of these rows, each in a few equal parts."""
+        stride, parts = self._stride, self._parts
+        costs = _picture(self._costs(first * stride + gone, last * stride + gone, gone), stride)
+        small = costs.convert("F").resize((parts, last - first), Image.Resampling.BOX)
+        size = stride / parts
+        return [size * value for value in memoryview(small.tobytes()).cast("f")]
+
+    def _price(self, length: int) -> float:
+        return self._piece * (1 + _SHORT / length)
+
+    def find(self) -> Way:
+        cuts, finished = self._cuts()
+        chains = self._chains(cuts)
+        finished = finished and not self._stopped()
+        tail = [0, *accumulate(self._costs(self._size, len(self._data), 0))]
+
+        def cost(gone: int) -> float:
+            value, chain = chains[gone]
+            if gone != self._expected:
+                # Then the number of bytes does not speak for these pieces.
+                value -= self._piece * (_HIDDEN + len(_cuts_in(chain)))
+            return tail[gone] - value
+
+        gone = min(chains, key=lambda gone: (cost(gone), -gone))
+        return Way(self._settled(_cuts_in(chains[gone][1])), gone, finished)
+
+    def _cuts(self) -> tuple[list[_Cut], bool]:
+        """All pieces that may be junk, in the order of their places."""
+        lengths = [*range(1, min(self._most, LONGEST_JUNK) + 1)]
+        lengths += [n for n in [self._expected] if LONGEST_JUNK < n <= self._most]
+        found: list[_Cut] = []
+        for first in range(0, self._height, self._rows):
+            last = min(self._height, first + self._rows)
+            stays = [0.0, *accumulate(self._sums(first, last + 2 + self._most // self._stride, 0))]
+            for length in lengths:
+                if self._stopped():
+                    return self._best(found), False
+                found += self._cuts_of(length, first, last, stays)
+        return self._best(found), True
+
+    def _best(self, cuts: list[_Cut]) -> list[_Cut]:
+        cuts.sort(key=lambda cut: self._price(cut.length) - cut.gain)
+        return sorted(cuts[:_MOST_CUTS], key=lambda cut: (cut.place, cut.length))
+
+    def _cuts_of(
+        self, length: int, first: int, last: int, stays: Sequence[float]
+    ) -> Iterator[_Cut]:
+        """The best place in each of these rows for a piece of this length, if it gains."""
+        parts, size = self._parts, self._stride / self._parts
+        leaves = [0.0, *accumulate(self._sums(first, last + 1, length))]
+        whole, share = divmod(length / size, 1)
+        count = (last - first) * parts
+        ends = stays[parts + int(whole) :]
+        ends = [a + share * (b - a) for a, b in zip(ends, ends[1:], strict=False)]
+        before = map(sub, ends[:count], stays)
+        gains = [*map(sub, before, map(sub, leaves[parts:], leaves))]
+        lowest = self._price(length) - _HIDDEN * self._piece
+        for row in range(last - first):
+            of_row = gains[row * parts : (row + 1) * parts]
+            best = max(of_row)
+            if best > lowest / 2:
+                near = (first + row) * self._stride + round(of_row.index(best) * size)
+                cut = self._exact(near, length, int(size) + 1)
+                if cut.gain > lowest:
+                    yield cut
+
+    def _exact(self, near: int, length: int, far: int) -> _Cut:
+        """The best place not farther away than that."""
+        stride = self._stride
+        low = max(0, near - far)
+        high = max(low + 1, min(near + far, len(self._data) - length))
+        gain = sum(self._costs(low, low + length + stride, 0))
+        gain -= sum(self._costs(low + length, low + length + stride, length))
+        behind = length + stride
+        steps = zip(
+            self._costs(low, high, 0),
+            self._costs(low + behind, high + behind, 0),
+            self._costs(low + length, high + length, length),
+            self._costs(low + behind, high + behind, length),
+            strict=True,
+        )
+        gains = [*accumulate((b - a + c - d for a, b, c, d in steps), initial=gain)]
+        best = max(gains)
+        return _Cut(low + gains.index(best), length, best)
+
+    def _chains(self, cuts: Sequence[_Cut]) -> _Chains:
+        """The best pieces for every number of bytes that they may have together."""
+        done: _Chains = {0: (0.0, None)}
+        open_: list[tuple[_Cut, _Chains]] = []
+        for cut in cuts:
+            if self._stopped():
+                break
+            still = []
+            for other, chains in open_:
+                if other.end + self._stride <= cut.place:
+                    self._merge(done, chains)
+                else:
+                    still.append((other, chains))
+            open_ = still
+            own: _Chains = {}
+            self._extend(own, done, cut)
+            near = [pair for pair in open_ if pair[0].end <= cut.place]
+            near.sort(key=lambda pair: self._price(pair[0].length) - pair[0].gain)
+            for _, chains in near[:_MOST_NEIGHBOURS]:
+                self._extend(own, chains, cut)
+            if own:
+                open_.append((cut, own))
+        for _, chains in open_:
+            self._merge(done, chains)
+        return done
+
+    def _extend(self, own: _Chains, chains: _Chains, cut: _Cut) -> None:
+        gains: dict[tuple[_Cut, ...], float] = {}
+        lowest = max(value for value, _ in chains.values()) - _MOST_BEHIND * self._piece
+        for gone, (value, chain) in chains.items():
+            new = gone + cut.length
+            if new > self._most or value < lowest:
+                continue
+            # What a piece gains depends on the other ones in the row length in front of it.
+            near: tuple[_Cut, ...] = ()
+            rest = chain
+            while rest and rest[1].end + self._stride > cut.place:
+                near = (rest[1], *near)
+                rest = rest[0]
+            if len(near) >= _MOST_IN_A_ROW:
+                continue
+            if near not in gains:
+                gain = self._gain_of([*near, cut]) - self._gain_of(near) if near else cut.gain
+                gains[near] = gain - self._price(cut.length)
+            if new not in own or own[new][0] < value + gains[near]:
+                own[new] = value + gains[near], (chain, cut)
+
+    @staticmethod
+    def _merge(chains: _Chains, more: _Chains) -> None:
+        for gone, pair in more.items():
+            if gone not in chains or chains[gone][0] < pair[0]:
+                chains[gone] = pair
+
+    def _gain_of(self, cuts: Sequence[_Cut]) -> float:
+        """What pieces that stand close to each other gain together."""
+        end = cuts[-1].end + self._stride
+        gain = float(sum(self._costs(cuts[0].place, end, 0)))
+        starts = [-len(self._data), *(cut.end for cut in cuts)]
+        ends = [*(cut.place for cut in cuts[1:]), end]
+        for number, high in enumerate(ends, 1):
+            gone, behind = 0, high
+            # Up to a row length behind each piece, the byte above is one in front of it.
+            for other in range(number, -1, -1):
+                low = max(starts[number], starts[other] + self._stride + gone)
+                if low < behind:
+                    gain -= sum(self._costs(low, behind, gone))
+                    behind = low
+                if other:
+                    gone += cuts[other - 1].length
+        return gain
+
+    def _settled(self, cuts: list[_Cut]) -> Deletions:
+        """The places of pieces that stand close to each other depend on each other."""
+        size = max(1, self._stride // self._parts)
+        for number in range(len(cuts)):
+            first = last = number
+            while first and cuts[first].place < cuts[first - 1].end + self._stride:
+                first -= 1
+            while last + 1 < len(cuts) and cuts[last + 1].place < cuts[last].end + self._stride:
+                last += 1
+            if first == last:
+                continue
+            for step in (size, max(1, size // 8), 1):
+                self._move(cuts, number, first, last, step)
+        return tuple((cut.place, cut.length) for cut in cuts)
+
+    def _move(self, cuts: list[_Cut], number: int, first: int, last: int, step: int) -> None:
+        cut = cuts[number]
+        low = cuts[number - 1].end if number else 0
+        high = (cuts[number + 1].place if number + 1 < len(cuts) else len(self._data)) - cut.length
+        far = self._stride if step * self._parts >= self._stride else 8 * step
+        window = min(cuts[first].place, cut.place - far), cuts[last].end + self._stride + far
+        best = None
+        for place in range(cut.place - far, cut.place + far + 1, step):
+            if low <= place <= high:
+                cuts[number] = _Cut(place, cut.length, cut.gain)
+                gain = self._gain_of(cuts[first : last + 1])
+                gain -= sum(self._costs(cuts[first].place, cuts[last].end + self._stride, 0))
+                gain -= sum(self._costs(window[0], cuts[first].place, 0))
+                gain -= sum(self._costs(cuts[last].end + self._stride, window[1], 0))
+                if best is None or gain > best[0]:
+                    best = gain, place
+        cuts[number] = _Cut(best[1], cut.length, cut.gain) if best else cut
+
+
+def find_junk(data: bytes, info: Info, stopped: Callable[[], bool] = never) -> Way:
+    """What to delete between the rows of a picture. `data` starts with the first pixel."""
+    surplus = len(data) - info.size
+    if surplus <= 0:
+        return Way((), max(0, surplus), True)
+    way = _Rows(data, info, stopped).find()
+    gone = sum(length for _, length in way.deletions)
+    return Way(way.deletions, surplus - gone, way.finished)

@@ -4,15 +4,21 @@ The numbers in the header depend on each other, so only the right deletion makes
 again. BMP files have no checksum, so no repair can be proven right.
 """
 
+import io
 import struct
 import time
+import warnings
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from itertools import accumulate
 
-from needfix.edits import Edit, Evidence, rewrite
-from needfix.formats.base import MAX_PIXELS, Region
+from PIL import Image
+
+from needfix import messages
+from needfix.edits import Edit, Evidence, apply_edits, rewrite
+from needfix.errors import NeedFixError
+from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
 from needfix.formats.bmp import (
     FIRST_PART,
     HEADER_SIZES,
@@ -23,6 +29,7 @@ from needfix.formats.bmp import (
     read_info,
     read_shape,
 )
+from needfix.formats.bmp_rows import find_junk
 
 _LONGEST_JUNK = 64
 _LAST_NUMBER = 36
@@ -61,6 +68,58 @@ class _Way:
     offset: int = 0
     length: int = 0
     """The deletion in the second part, counted from its start."""
+
+
+def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
+    """Repair a BMP file. The deadline is a value of `time.monotonic()`.
+
+    One process is enough, so the number of jobs does not matter.
+    """
+    now = time.monotonic()
+    header = repair_header(data, now + max(0.0, deadline - now) / 4)
+    info = header.info
+    if info is None:
+        return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0)
+    if info.width * info.height > MAX_PIXELS:
+        raise NeedFixError(messages.too_many_pixels(info.width, info.height, MAX_PIXELS))
+    edits, start = [*header.edits], header.start
+    if not info.readable:
+        repaired = apply_edits(data, edits)
+        outcome = Outcome.OPENS if _opens(repaired) else Outcome.FAILED
+        return RepairResult(outcome, repaired, tuple(edits), (), 0, 0, checked=False)
+
+    way = find_junk(data[start:], info, lambda: time.monotonic() > deadline)
+    edits += [
+        Edit.delete(start + place, length, "junk", Evidence.PROBABLE)
+        for place, length in way.deletions
+    ]
+    # Whatever the header knows of behind the picture belongs to the file.
+    behind = way.trailing - info.extra
+    if behind > (0 if way.deletions else MOST_PADDING):
+        edits.append(Edit.delete(len(data) - behind, behind, "trailing", Evidence.PROBABLE))
+    repaired = apply_edits(data, edits)
+    missing = info.end > len(repaired)
+    if not _opens(repaired):
+        outcome = Outcome.FAILED
+    elif missing or not way.finished:
+        outcome = Outcome.PARTIAL
+    else:
+        outcome = Outcome.OPENS
+    unsolved: tuple[Region, ...] = ()
+    if missing or not way.finished:
+        unsolved = (Region("pixels", start, len(data) - start, False, None),)
+    return RepairResult(outcome, repaired, tuple(edits), unsolved, 0, 0, in_time=way.finished)
+
+
+def _opens(data: bytes) -> bool:
+    try:
+        with warnings.catch_warnings():  # the caller has checked the size
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data), formats=["BMP"]) as image:
+                image.load()
+    except Exception:  # Pillow raises many kinds of errors on damaged files
+        return False
+    return True
 
 
 def repair_header(data: bytes, deadline: float) -> HeaderFix:

@@ -28,7 +28,7 @@ EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 EXIT_INTERRUPTED = 130
-_SUFFIXES = {FileType.JPEG: ".jpg"}
+_SUFFIXES = {FileType.JPEG: ".jpg", FileType.BMP: ".bmp"}
 """How the names of repaired files end. All others end with `.png`."""
 _REPAIR_EXIT_CODES = {
     Outcome.VERIFIED: EXIT_OK,
