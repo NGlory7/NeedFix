@@ -141,9 +141,9 @@ def test_hidden_jpeg_behind_a_gap(gap):
 def test_end_of_the_time_is_told(tmp_path, capsys):
     path = tmp_path / "a"
     path.write_bytes(jpeg_photo(480, 360))
-    result = repaired(path.read_bytes(), 0.05, 1)
+    result = repaired(path.read_bytes(), 0.001, 1)
     assert result.outcome is Outcome.PARTIAL and not result.in_time
-    assert main(["repair", str(path), "--budget", "0.05", "--jobs", "1"]) == 1
+    assert main(["repair", str(path), "--budget", "0.001", "--jobs", "1"]) == 1
     assert "süre doldu" in capsys.readouterr().out
 
 
