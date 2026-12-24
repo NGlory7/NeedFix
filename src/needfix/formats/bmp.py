@@ -6,16 +6,18 @@ tells where in the picture bytes were added.
 """
 
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from needfix.formats.base import Region, Structure
 from needfix.identify import FileType
 
 SIGNATURE = b"BM"
-_FILE_HEADER = 14
+FIRST_PART = 14
+"""Bytes of the header that are about the file. The others are about the picture."""
 _SHORTEST = 40
 HEADER_SIZES = (40, 52, 56, 108, 124)
-_WITH_PROFILE = 124
+_MOST_COLOURS = 256
+LONGEST_SHAPE = 124 + 16 + 4 * _MOST_COLOURS
 _PLAIN, _MASKS, _ALPHA_MASKS = 0, 3, 6
 _COMPRESSIONS = range(7)
 _DEPTHS = {_PLAIN: (1, 4, 8, 16, 24, 32), _MASKS: (16, 32), _ALPHA_MASKS: (16, 32)}
@@ -30,17 +32,18 @@ class Info:
 
     start: int
     """Where the pixels start."""
+    file_size: int
+    """The size of the file according to the header, which some programs leave out."""
     width: int
     height: int
     top_down: bool
     """Usually the lowest row comes first."""
     depth: int
+    palette_start: int
     palette: bytes
     """Four bytes for each colour, or nothing."""
     readable: bool
     """Whether the pixels are not compressed."""
-    file_size: int
-    """The size of the file according to the header, which some programs leave out."""
 
     @property
     def stride(self) -> int:
@@ -53,46 +56,55 @@ class Info:
         return self.stride * self.height
 
     @property
+    def end(self) -> int:
+        """Where the pixels end."""
+        return self.start + self.size
+
+    @property
     def extra(self) -> int:
         """How many bytes behind the pixels the header knows of, such as a colour profile."""
-        return max(0, self.file_size - self.start - self.size)
+        return max(0, self.file_size - self.end)
 
 
-def palette_start(data: bytes) -> int:
-    """Where the header ends, if its own size and its kind are right."""
-    size, compression = (int.from_bytes(data[at : at + 4], "little") for at in (14, 30))
-    masks = {_MASKS: 12, _ALPHA_MASKS: 16}.get(compression, 0) if size == _SHORTEST else 0
-    return _FILE_HEADER + size + masks
+def read_shape(part: bytes) -> Info | None:
+    """What the second part of the header says, which is everything about the picture.
 
-
-def read_info(data: bytes) -> Info | None:
-    """What the header says, or None if it is damaged. The signature does not matter."""
-    if len(data) < _FILE_HEADER + _SHORTEST:
+    It is followed by the palette. The result is about a file in which the pixels come next
+    and that does not tell its size.
+    """
+    if len(part) < _SHORTEST:
         return None
-    file_size, _, start, own_size, width, height, planes, depth, compression = struct.unpack(
-        "<IIIIiiHHI", data[2:34]
-    )
+    own_size, width, height, planes, depth, compression = struct.unpack("<IiiHHI", part[:20])
     if own_size not in HEADER_SIZES or planes != 1 or width <= 0 or not height:
         return None
     if compression not in _COMPRESSIONS or depth not in _DEPTHS.get(compression, _ALL_DEPTHS):
         return None
-    used = int.from_bytes(data[46:50], "little")
-    if used > 256:
+    used = int.from_bytes(part[32:36], "little")
+    if used > _MOST_COLOURS:
         return None
     colours = used or (1 << depth if 0 < depth <= 8 else 0)
-    begin = palette_start(data)
-    if start < begin + 4 * colours or start > len(data):
-        return None
+    masks = {_MASKS: 12, _ALPHA_MASKS: 16}.get(compression, 0) if own_size == _SHORTEST else 0
+    begin = own_size + masks
     return Info(
-        start,
+        FIRST_PART + begin + 4 * colours,
+        0,
         width,
         abs(height),
         height < 0,
         depth,
-        data[begin : begin + 4 * colours] if depth <= 8 else b"",
+        FIRST_PART + begin,
+        part[begin : begin + 4 * colours],
         compression in _DEPTHS,
-        file_size,
     )
+
+
+def read_info(data: bytes) -> Info | None:
+    """What the header says, or None if it is damaged. The signature does not matter."""
+    info = read_shape(data[FIRST_PART : FIRST_PART + LONGEST_SHAPE])
+    file_size, _, start = struct.unpack("<III", data[2:FIRST_PART].ljust(12, b"\0"))
+    if info is None or not info.start <= start <= len(data):
+        return None
+    return replace(info, start=start, file_size=file_size)
 
 
 def analyze(data: bytes) -> Structure:
@@ -107,18 +119,18 @@ def analyze(data: bytes) -> Structure:
             regions.append(Region(label, begin, end - begin, healthy, surplus))
 
     if info is None:
-        add("header", min(len(data), _FILE_HEADER + _SHORTEST), False, None)
+        add("header", min(len(data), FIRST_PART + _SHORTEST), False, None)
         add("pixels", len(data), False, None)
         return Structure(FileType.BMP, tuple(regions), False)
-    add("header", palette_start(data))
+    add("header", info.palette_start)
     add("palette", info.start)
     if not info.readable:
         add("pixels", len(data))
         return Structure(FileType.BMP, tuple(regions), True, checked=False)
-    surplus = len(data) - info.start - info.size - info.extra
+    surplus = len(data) - info.end - info.extra
     if surplus > MOST_PADDING:
         add("pixels", len(data) - info.extra, False, surplus)
     else:
-        add("pixels", min(len(data), info.start + info.size), surplus >= 0, 0)
+        add("pixels", min(len(data), info.end), surplus >= 0, 0)
     add("rest", len(data))
     return Structure(FileType.BMP, tuple(regions), surplus >= 0)

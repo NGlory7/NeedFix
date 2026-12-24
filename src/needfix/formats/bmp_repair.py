@@ -1,0 +1,207 @@
+"""Repair BMP files.
+
+The numbers in the header depend on each other, so only the right deletion makes them agree
+again. BMP files have no checksum, so no repair can be proven right.
+"""
+
+import struct
+import time
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from itertools import accumulate
+
+from needfix.edits import Edit, Evidence, rewrite
+from needfix.formats.base import MAX_PIXELS, Region
+from needfix.formats.bmp import (
+    FIRST_PART,
+    HEADER_SIZES,
+    LONGEST_SHAPE,
+    MOST_PADDING,
+    SIGNATURE,
+    Info,
+    read_info,
+    read_shape,
+)
+
+_LONGEST_JUNK = 64
+_LAST_NUMBER = 36
+"""Behind this place in the second part of the header, nothing matters for the picture."""
+_LARGEST_GAP = 1024
+"""Some programs leave bytes between the header and the pixels."""
+_PIECE = 3.0
+"""What a deletion costs. A wrong number that can be worked out again is more likely."""
+_NUMBER = 2.0
+_UNUSUAL, _UNLIKELY, _IMPOSSIBLE = 1.0, 5.0, 50.0
+_LONG_SIDE = 30_000
+_LARGEST = 2**32 - 1
+
+
+@dataclass(frozen=True, slots=True)
+class HeaderFix:
+    """The edits in front of the pixels, and what the header says after them."""
+
+    edits: tuple[Edit, ...]
+    info: Info | None
+    start: int
+    """Where the pixels start in the damaged file."""
+    unsolved: tuple[Region, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Way:
+    """One way to read a damaged header."""
+
+    cost: float
+    info: Info
+    first: bytes
+    """The first part, as it has to be."""
+    place: int
+    """Where the second part begins in the damaged file."""
+    offset: int = 0
+    length: int = 0
+    """The deletion in the second part, counted from its start."""
+
+
+def repair_header(data: bytes, deadline: float) -> HeaderFix:
+    """Repair everything in front of the pixels until the deadline."""
+    info = read_info(data)
+    way = None
+    if info and data.startswith(SIGNATURE) and _agrees(info, len(data)):
+        way = _Way(0.0, info, data[:FIRST_PART], FIRST_PART)
+    way = way or min(_ways(data, deadline), key=lambda way: way.cost, default=None)
+    if way is None:
+        end = min(len(data), FIRST_PART + HEADER_SIZES[0])
+        return HeaderFix((), None, 0, (Region("header", 0, end, False, None),) if end else ())
+    edits = _changes(data[: way.place], way.first)
+    moved = way.place - FIRST_PART + way.length
+    if way.length:
+        place = way.place + way.offset
+        edits.append(Edit.delete(place, way.length, "junk", Evidence.PROBABLE))
+    info = way.info
+    surplus = len(data) - moved - info.end
+    if info.depth <= 8 and surplus > 0:
+        begin = info.palette_start + moved
+        end = begin + len(info.palette)
+        piece = _junk_in_palette(data[begin : end + _LONGEST_JUNK], end - begin, surplus)
+        if piece:
+            offset, length = piece
+            edits.append(Edit.delete(begin + offset, length, "junk", Evidence.PROBABLE))
+            palette = data[begin : begin + offset] + data[begin + offset + length : end + length]
+            info = replace(info, palette=palette)
+            moved += length
+    return HeaderFix(tuple(edits), info, info.start + moved, ())
+
+
+def _changes(old: bytes, new: bytes) -> list[Edit]:
+    """The edits in the first part. If nothing was added or lost, every byte stays in place."""
+    if len(old) != len(new):
+        return [*rewrite(old, new, "header", Evidence.PROBABLE)]
+    edits, begin = [], None
+    for place in range(len(old) + 1):
+        differs = place < len(old) and old[place] != new[place]
+        if differs and begin is None:
+            begin = place
+        elif not differs and begin is not None:
+            edits.append(Edit.replace(begin, new[begin:place], "header", Evidence.PROBABLE))
+            begin = None
+    return edits
+
+
+def _agrees(info: Info, length: int) -> bool:
+    """Whether the size of the file fits. Junk in the picture only makes the file longer."""
+    return info.end <= length and (not info.file_size or info.end <= info.file_size <= length)
+
+
+def _ways(data: bytes, deadline: float) -> Iterator[_Way]:
+    """Every way to read the header if some of it is deleted or worked out again."""
+    sizes = {size.to_bytes(4, "little") for size in HEADER_SIZES}
+    for place in range(FIRST_PART + _LONGEST_JUNK + 1):
+        if time.monotonic() > deadline:
+            return
+        part = data[place : place + LONGEST_SHAPE + _LONGEST_JUNK]
+        whole = part[:4] in sizes
+        pieces = [(0, 0)] if whole else []
+        pieces += [
+            (offset, length)
+            for offset in range(_LAST_NUMBER if whole else 4)
+            for length in range(1, _LONGEST_JUNK + 1)
+        ]
+        for offset, length in pieces:
+            if (part[:offset] + part[offset + length :][:4])[:4] not in sizes:
+                continue
+            rest = part[:offset] + part[offset + length :]
+            shape = read_shape(rest)
+            if shape:
+                left = len(data) - place - length + FIRST_PART
+                cost, first = _first_part(data[:place], shape, left)
+                cost += _cost(shape, rest) + (_PIECE + length / 100 if length else 0.0)
+                file_size, _, start = struct.unpack("<III", first[2:])
+                info = replace(shape, start=start, file_size=file_size)
+                yield _Way(cost, info, first, place, offset, length)
+
+
+def _cost(shape: Info, part: bytes) -> float:
+    """How unusual it is what the second part of a header says."""
+    stated, across, down = struct.unpack("<Iii", part[20:32])
+    cost = _UNUSUAL * (stated != 0 and not 0 <= stated - shape.size <= MOST_PADDING)
+    cost += _UNUSUAL * (max(abs(across), abs(down)) > 100_000)
+    cost += _UNUSUAL * (not shape.readable)
+    cost += _UNUSUAL / 2 * (shape.palette_start != FIRST_PART + HEADER_SIZES[0])
+    cost += _UNLIKELY * (max(shape.width, shape.height) > _LONG_SIDE)
+    cost += _IMPOSSIBLE * (shape.width * shape.height > MAX_PIXELS)
+    return float(cost)
+
+
+def _first_part(found: bytes, shape: Info, length: int) -> tuple[float, bytes]:
+    """The first part that needs the fewest changes, for a file of this length."""
+    more = len(found) - FIRST_PART
+    if more > 0:
+        tries = [found[:at] + found[at + more :] for at in range(FIRST_PART + 1)]
+    else:
+        tries = [found[:at] + bytes(-more) + found[at:] for at in range(len(found) + 1)]
+    changes = _PIECE + abs(more) / 100 if more else 0.0
+    best = min((_corrected(first, shape, length) for first in tries), key=lambda item: item[0])
+    return best[0] + changes, best[1]
+
+
+def _corrected(first: bytes, shape: Info, length: int) -> tuple[float, bytes]:
+    file_size, reserved, start = struct.unpack("<III", first[2:])
+    cost = _NUMBER * (not first.startswith(SIGNATURE)) + _UNUSUAL * (reserved != 0)
+    gap = start - shape.start
+    if not (0 <= gap <= _LARGEST_GAP and start + shape.size <= length):
+        cost += _NUMBER
+        start = shape.start
+    end = start + shape.size
+    if not end <= file_size <= length:
+        cost += _NUMBER
+        file_size = length if 0 <= length - end <= MOST_PADDING else min(end, _LARGEST)
+    cost += _IMPOSSIBLE * (end > length)  # then the end of the picture is missing
+    return cost, SIGNATURE + struct.pack("<III", file_size, 0, start)
+
+
+def _junk_in_palette(data: bytes, size: int, surplus: int) -> tuple[int, int] | None:
+    """The offset and length of junk in a palette of this size.
+
+    Every colour has a fourth byte without a meaning, which is the same for all of them.
+    """
+    usual = Counter(data[3:size:4]).most_common(1)[0][0] if size >= 8 else 0
+    front = [0, *accumulate(i % 4 == 3 and value != usual for i, value in enumerate(data))]
+    if not front[size]:
+        return None
+    found = []
+    for length in range(1, min(surplus, _LONGEST_JUNK, len(data) - size) + 1):
+        # The bytes behind the junk belong to a colour as if it was not there.
+        behind = ((i - length) % 4 == 3 and value != usual for i, value in enumerate(data))
+        sums = [0, *accumulate(behind)]
+        rest, offset = min(
+            (front[offset] + sums[size + length] - sums[offset + length], offset)
+            for offset in range(size + 1)
+        )
+        if rest < front[size]:
+            # If this is the only junk in the file, its length is known.
+            found.append((rest, length != surplus, length, offset))
+    if not found:
+        return None
+    _, _, length, offset = min(found)
+    return offset, length
