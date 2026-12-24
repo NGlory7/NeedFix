@@ -115,6 +115,12 @@ def test_nonsense_ends_quietly(data):
     assert sum(region.length for region in fix.unsolved) <= len(data)
 
 
+def test_the_pixels_do_not_begin_behind_the_end():
+    """Here the number of colours asks for more of them than there are bytes."""
+    data = bmp("P", 17, 9)
+    fixed(data[:41] + b"\x01\x00\x01" + data[46:])
+
+
 @settings(max_examples=60)
 @given(st.integers(0, 80), st.binary(min_size=1, max_size=30), st.integers(0, 40))
 def test_any_damage_ends_in_time(place, new, gone):

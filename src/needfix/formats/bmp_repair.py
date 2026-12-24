@@ -197,7 +197,8 @@ def _ways(data: bytes, deadline: float) -> Iterator[_Way]:
                 cost += _cost(shape, rest) + (_PIECE + length / 100 if length else 0.0)
                 file_size, _, start = struct.unpack("<III", first[2:])
                 info = replace(shape, start=start, file_size=file_size)
-                yield _Way(cost, info, first, place, offset, length)
+                if start <= left:
+                    yield _Way(cost, info, first, place, offset, length)
 
 
 def _cost(shape: Info, part: bytes) -> float:
