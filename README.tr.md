@@ -6,9 +6,8 @@ NeedFix, içine çöp bayt karışmış bir görsel dosyasını alır, türünü
 hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle silinerek
 çözüldüğü bir CTF sorusundan geldi.
 
-**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG
-dosyalarını onarır. Az çöpü kendi başına bulur, çok çöpte hangi silmenin doğru olduğunu
-sana sorar.
+**Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG ve JPEG
+dosyalarını onarır. Çok çöplü PNG'de hangi silmenin doğru olduğunu sana sorar.
 
 ![Onarım ekranı: solda yarısı açılmış resim, sağda aday silmeler, altta baytlar](docs/images/ekran.jpg)
 
@@ -30,8 +29,9 @@ sana sorar.
 | 0.5 | `repair`: az çöplü PNG'nin sağlama toplamlarıyla kanıtlanan onarımı |
 | 0.6 | Çok çöplü PNG'nin resme bakarak onarımı |
 | 0.7 | `ui`: belirsiz yerleri soran onarım ekranı; daha hızlı arama |
-| 0.8 | JPEG onarımı |
-| 0.9 | GIF ve BMP onarımı |
+| 0.8 | JPEG'in resme bakarak onarımı |
+| 0.9 | JPEG için onarım ekranı |
+| 0.10 | GIF ve BMP onarımı |
 
 ## Kurulum
 
@@ -59,7 +59,7 @@ Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kala
 bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
 
-`needfix repair DOSYA`, bir PNG dosyasını onarır ve sonucu yeni bir dosyaya yazar:
+`needfix repair DOSYA`, bir PNG veya JPEG dosyasını onarır ve sonucu yeni bir dosyaya yazar:
 
 ```
 > needfix repair bozuk
@@ -73,8 +73,8 @@ Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
 | Sonuç | Anlamı | Çıkış kodu |
 |---|---|---|
 | DOĞRULANDI | Bütün sağlama toplamları tutuyor ve görsel açılıyor | 0 |
-| AÇILIYOR | Görsel açılıyor, ama kanıtlanamayan bir şey var; örneğin bir parça atlandı | 0 |
-| KISMİ | Görselin yalnızca bir kısmı açılıyor, çözülemeyen yerler listelenir | 1 |
+| AÇILIYOR | Görsel açılıyor, ama kanıtlanamayan bir şey var; örneğin bir parça atlandı. JPEG en fazla bunu alır | 0 |
+| KISMİ | Görselin yalnızca bir kısmı açılıyor ya da yerinde; çözülemeyen yerler listelenir | 1 |
 | BAŞARISIZ | Görselin hiçbir kısmı açılmıyor, dosya yazılmaz | 3 |
 
 Bir parçanın yanındaki uzun silme, hasarlı başka bir parçanın kalıntısını da götürebilir;
@@ -84,6 +84,8 @@ DOĞRULANDI demez.
 Görselin bitişinden sonraki veri çıktıya alınmaz, ama bilerek saklanmış olabileceği
 için yeri ve boyutu bildirilir. `--report R.json` her düzenlemeyi JSON olarak yazar,
 `--budget 120` 60 saniyeden uzun aramaya izin verir, `--jobs 4` işlem sayısını sınırlar.
+
+### PNG dosyaları
 
 Bir parçadaki en fazla iki çöp yalnızca sağlama toplamıyla bulunur. Daha fazlasında
 NeedFix görseli adım adım açar: çöpten sonra satırlar karıncalanır, bu yüzden görseli
@@ -100,11 +102,44 @@ Bilinen sınırlar:
 - Bir parçanın uzunluk, ad veya sağlama alanına çöp girmişse ve aynı parçada başka çöpler de
   varsa parça elle de çözülemeyebilir.
 
+### JPEG dosyaları
+
+JPEG'de sağlama toplamı yoktur; bu yüzden hiçbir onarım kanıtlanamaz ve hasarlı dosya da
+çoğu zaman açılır: çöpten sonra resim devam eder ama kaymış ve rengi değişmiştir. NeedFix tam
+olarak bundan yararlanır. Kaydırılınca ya da rengi değiştirilince üstündeki satıra daha iyi
+uyan satırları arar, o yerin çevresindeki silmeleri dener ve resmi en iyi uyanı seçer.
+
+```
+> needfix repair bozuk
+Tür     : JPEG (imza 9/10, 1 bayt değişmiş veya eksik)
+Silinen : 5 yerde 76 bayt (kesin 1, olası 4)
+Değişen : 1 yerde 1 bayt
+Sonuç   : AÇILIYOR, ama her şeyi kanıtlayan bir sağlama toplamı yok
+Çıktı   : bozuk.fixed.jpg
+```
+
+`AÇILIYOR`, dosyada resmin gerektirdiği kadar blok bulunduğu anlamına gelir. Eksik ya da fazla
+blok varsa dosya açılsa bile sonuç `KISMİ` olur. Süre dolduysa ya da hasarlı bir dosyada
+şüpheli yer kaldıysa da sonuç `KISMİ`dir. Sağlam görünen bir dosyadan çok açık bir iz olmadan
+hiçbir şey silinmez; şüpheli yerler yalnızca listelenir.
+
+Bilinen sınırlar:
+
+- Resim yanlışken de blok sayısı rastlantıyla tutabilir. Bu yüzden onarılan resme ve şüpheli
+  diye listelenen yerlere kendin de bak.
+- Onarılan resim, her çöpün çevresindeki birkaç küçük blokta özgününden farklı olabilir.
+  Dosya ancak bazen bayt bayt aynı hâliyle geri gelir.
+- Resmi kaydırmayan ve rengini gözle görülür biçimde değiştirmeyen çöp bulunamaz.
+- İlk satırdaki, düz renkli yerlerdeki ve satır başındaki çöpler zor fark edilir.
+- Kademeli (progressive) JPEG'de yalnızca başlık onarılır, resim verisine dokunulmaz ve bu
+  söylenir.
+- Başlıktaki tablolardan birine birden çok çöp girmişse o tablo çözülemez.
+
 ### Onarım ekranı
 
-`needfix ui DOSYA`, onarımı tarayıcıda açar. NeedFix önce kendi başına dener (en fazla
-20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu satırı gösterir,
-sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
+`needfix ui DOSYA`, bir PNG dosyasının onarımını tarayıcıda açar. NeedFix önce kendi başına
+dener (en fazla 20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu satırı
+gösterir, sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
 
 - Resmin düzgün devam ettiği kareyi seç ve sil. Çok belirgin olanları NeedFix kendisi siler.
 - Bozulma aslında başka bir satırda başlıyorsa resimde o satıra tıkla, NeedFix orayı arar.
@@ -118,8 +153,8 @@ Ekran yalnızca senin bilgisayarında çalışır: hiçbir şeyi internete gönd
 şey yüklemez ve adresindeki gizli anahtar olmadan yanıt vermez. Özgün dosya değişmez; sonuç
 sen kaydedince `<ad>.fixed.png` olarak yazılır. Kapatmak için komut penceresinde Ctrl+C'ye bas.
 
-`needfix scan DOSYA`, bir PNG dosyasında hangi parçaların bozuk olduğunu ve
-dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
+`needfix scan DOSYA`, bir PNG dosyasında hangi parçaların, bir JPEG dosyasında hangi
+bölümlerin bozuk olduğunu ve dosyadan anlaşılıyorsa kaç fazla bayt içerdiklerini gösterir:
 
 ```
 > needfix scan bozuk
@@ -137,7 +172,7 @@ Parçalar : 1/3 sağlam
 Bozuk parçalardaki tekrar eden baytlar ipucu olarak listelenir, kanıt sayılmaz.
 `--report R.json` sonucu JSON olarak da yazar, `--type png` tür tanımayı atlar.
 Çıkış kodu her şey sağlamsa 0, bozuksa veya denetlenemiyorsa 1, tür tanınmazsa 3
-olur. JPEG, GIF ve BMP tanınır, ama yapıları henüz denetlenmez.
+olur. GIF ve BMP tanınır, ama yapıları henüz denetlenmez.
 
 Bilinen sınırlar:
 
@@ -145,6 +180,8 @@ Bilinen sınırlar:
   bozuksa ikisi tek parça sayılır ve fazlalık olduğundan büyük çıkar.
 - Yalnızca başlık parçasının yeri ve sağlama toplamları denetlenir, görselin kendisi
   denetlenmez. Bir `IDAT` parçası tamamen silinmiş PNG hâlâ sağlam görünür.
+- JPEG'de bölümler ve blok sayısı denetlenir. Yalnızca rengi değiştiren çöp burada fark
+  edilmez, ama `repair` ona da bakar.
 
 `needfix corrupt DOSYA --seed N`, sağlam bir dosyayı bilerek bozar. Görsel
 uzantısı olmayan `<ad>.corrupt` dosyasını ve yapılan her değişikliği kaydeden
@@ -155,7 +192,7 @@ ilk 10 bayttan 1-4 tanesini de değiştirir.
 bozuk başlık, her çöp türüyle bir kez) ve kaçının hâlâ tanındığını gösterir.
 
 `--repair` ile onarımı ölçer. `--count` eklenen çöp sayısını, `--limit` dosya sayısını
-belirler.
+belirler. JPEG dosyaları görünene göre de karşılaştırılır: kaç resmin en az %95'i doğru.
 
 ### Ölçülen onarım başarısı
 
@@ -190,6 +227,22 @@ Onarım ekranı da aynı boyda 24 dosyayla denendi: 12 fotoğraf, ikişer rastge
 başına 10 çöp. Düzgün devam eden kareyi hep seçen bir taklit kullanıcı 15 dosyayı bitirdi;
 dosya başına ortalama 8 soru, soru başına yaklaşık 1 saniye bekleme. Takılanların çoğunda
 iki çöpün arası 500 bayttan azdı.
+
+JPEG dosyaları nadiren bayt bayt geri geldiği için görünene göre değerlendirilir. En az %95'i
+doğru olan resimler sayıldı: aynı bilgisayar, 2026-12-24, seed 1, bozuk başlık, 4-20 baytlık
+çöpler, dosya başına 8 işlem ve 60 saniye. Her resim üç çöp türüyle birer kez bozuldu:
+
+| Dosya başına çöp | 700 piksellik 17 fotoğraf | 20-500 KB'lık 12 başka JPEG | Olağan süre |
+|---|---|---|---|
+| 1 | 49/51 | 33/36 | 5-7 sn |
+| 3 | 43/51 | 29/36 | 8-11 sn |
+| 10 | 28/51 | 13/36 | 15 sn |
+
+Kurulu programlardan alınan 275 sağlam JPEG'in hiçbiri değişmedi. Bu bozuk dosyaların onarımı
+`AÇILIYOR` ile bittiğinde resim 122 denemenin 116'sında doğruydu (dosya başına tek işlem, en
+çok 100 sn). Kurallar aynı kümelerdeki resimlerle seçildi, bu yüzden başka resimlerde daha
+düşük oran beklenmelidir. Çizgili ya da küçük yazılı çizimler fotoğraflardan kötü sonuç verir:
+tek çöplü birkaçı onarımdan sonra daha kötü göründü.
 
 ### Ölçülen tanıma başarısı
 

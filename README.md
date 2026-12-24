@@ -125,11 +125,14 @@ Sonuç   : AÇILIYOR, ama her şeyi kanıtlayan bir sağlama toplamı yok
 ```
 
 `AÇILIYOR` means that the file has exactly the blocks that its picture needs. If blocks are
-missing or left over, the result is `KISMİ`, even though the file opens. If a file looks
-healthy, nothing is deleted without very clear signs, and doubtful places are only listed.
+missing or left over, the result is `KISMİ`, even though the file opens. It is `KISMİ`, too,
+if the time was up, or if a damaged file has places left that look suspicious. If a file looks
+healthy, nothing is deleted without very clear signs, and suspicious places are only listed.
 
 Known limits:
 
+- The number of blocks may be right by chance although the picture is not. So have a look at
+  the repaired picture, and at the places that are listed as suspicious.
 - The repaired picture may differ in a few small blocks around every piece of junk. A file
   comes back byte for byte only now and then.
 - Junk that neither moves the picture nor changes its colours visibly is not found.
@@ -140,9 +143,9 @@ Known limits:
 
 ### The repair screen
 
-`needfix ui FILE` opens the repair of a PNG file in the browser. NeedFix first tries alone, for up to 20
-seconds (`--budget`). For every piece of junk that is left it shows the row where the
-picture breaks, offers a few deletions together with their results, and asks:
+`needfix ui FILE` opens the repair of a PNG file in the browser. NeedFix first tries alone,
+for up to 20 seconds (`--budget`). For every piece of junk that is left it shows the row
+where the picture breaks, offers a few deletions together with their results, and asks:
 
 - Choose the one where the picture goes on properly. NeedFix deletes clear cases itself.
 - If the picture breaks at another row, click that row, and NeedFix searches there.
@@ -234,6 +237,23 @@ The repair screen was tried on 24 files of this size: 12 photos, damaged at rand
 with ten pieces of junk each. A simulated person who always chooses the picture that goes on
 properly finished 15 of them, with 8 questions per file and about one second of waiting per
 question on average. In most of the others, two pieces were less than 500 bytes apart.
+
+JPEG files are judged by what is seen, because they seldom come back byte for byte. Counted
+are pictures that are at least 95 % right, on the same computer on 2026-12-24 with seed 1, a
+damaged header, junk of 4-20 bytes, 8 processes and 60 seconds for each file. Every picture
+was damaged once with each of the three kinds of junk:
+
+| Insertions per file | 17 photos of 700 pixels | 12 other JPEG files of 20-500 KB | Typical time |
+|---|---|---|---|
+| 1 | 49/51 | 33/36 | 5-7 s |
+| 3 | 43/51 | 29/36 | 8-11 s |
+| 10 | 28/51 | 13/36 | 15 s |
+
+None of 275 healthy JPEG files from installed programs was changed. When a repair of these
+damaged files ended with `AÇILIYOR`, the picture was right in 116 of 122 cases (one file per
+process, up to 100 s). The rules were chosen with pictures from the same sets, so expect less
+on others. Drawings with stripes or small text do worse than photos: with one piece of junk, a
+few of them looked worse after the repair.
 
 ### Measured recognition
 

@@ -145,12 +145,12 @@ JPEG verisi bir çöpten sonra kendiliğinden yeniden hizalanır. Geriye birkaç
 2. **Blok çözücü:** Küçük bir Huffman çözücü her bloğun yerini ve ortalama rengini bulur. Yerleşik kütüphaneler hatanın yerini vermediği için bu gerekli. Resmin kaç blok olması gerektiği bilindiğinden, fazla veya eksik blok sayısı da bilinir.
 3. **Hasarın yeri:** Bir satır, üstteki satıra birkaç blok kaydırılınca ya da rengi sabit bir miktar değiştirilince belirgin biçimde daha iyi uyuyorsa orada çöp vardır.
 4. **Karar:** O yerdeki binlerce silme blokların ortalama renkleriyle elenir. Kalan en iyi iki yüz silmenin resmi tek bir yapay JPEG'e dizilip Pillow ile açılır ve kararı pikseller verir. Doğru silme, çevresindeki kırık blokları da azaltır.
-5. **Sonraki turlar:** Şüpheli yerlerin iki yanına, daha uzun çöplere, eski silmelerin daha iyi yerlerine ve kalan tek kaymayı düzelten yere bakılır. En sonda her silme, en az bloğu bozduğu yere taşınır.
-6. **Sağlam görünen dosya:** Blok sayısı tutan bir dosyada çok daha kesin kanıt istenir ve sonuçta sayı yine tutmazsa dosya olduğu gibi bırakılır. Emin olunamayan yerler yalnızca bildirilir.
+5. **Sonraki turlar:** Şüpheli yerlerin iki yanına, daha uzun çöplere, eski silmelerin daha iyi yerlerine ve kalan tek kaymayı düzelten yere bakılır. En sonda her silme, en az bloğu bozduğu yere taşınır. Blok sayısı bir kez tutunca yalnızca sayıyı bozmayan ve kırık blokları gideren silmeler kabul edilir; arama sayıyı doğrudan uzaklaştırdıysa geri dönülür ve daha dikkatli yeniden aranır.
+6. **Sağlam görünen dosya:** Blok sayısı tutan bir dosyada çok daha kesin kanıt istenir ve sonuçta sayı yine tutmazsa dosya olduğu gibi bırakılır. Emin olunamayan yerler yalnızca bildirilir. Taramada arkasında `00` olmayan bir `FF` (işaretler ve önlerindeki dolgu baytları dışında) kural dışıdır, bu yüzden çöp kanıtı sayılır.
 
 Kapsam: düz (baseline, SOF0/SOF1), 8 bit, tek taramalı JPEG; yeniden başlatma işaretleri desteklenir. Kademeli JPEG'de yalnızca başlık onarılır, taramaya dokunulmaz ve bu söylenir.
 
-AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG resmi yanlışken de "açılır".
+AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG resmi yanlışken de "açılır". Süre dolduysa ya da başka hasarı da olan bir dosyada şüpheli yer kaldıysa sonuç yine KISMİ'dir.
 
 ### GIF ve BMP
 
@@ -251,6 +251,8 @@ Girdi güvenilmeyen dosyadır.
 İlk ikisi vazgeçilmezdir. Ötekiler tahmindir; ölçümden sonra gerekçesiyle güncellenebilir.
 
 **Faz 4 sonunda ölçülen** (dosya başına tek işlem, 60 sn): dosyada 1 ekleme 300/300, 2 ekleme 297/300, 3 ekleme 46/75, 4 ekleme 14/30, 6 ekleme 3/30, 10 ekleme 0/30; yanlış DOĞRULANDI 0. Başlangıçtaki "10 eklemede %80" hedefinden vazgeçildi: her eklemenin yeri resimden tahmin ediliyor ve tahminler ancak hepsi doğru olunca kanıtlanabiliyor, bu yüzden başarı her eklemeyle katlanarak düşüyor. Kalan yerler ekranda (Faz 7) kullanıcıya sorulacak.
+
+**Faz 5a sonunda ölçülen** (dosya başına 8 işlem, 60 sn; 700 piksellik 17 fotoğraf ve 20–500 KB'lık 12 başka JPEG, üç çöp türü, bozuk başlık): 1 ekleme 82/87 (%94), 3 ekleme 72/87 (%83), 10 ekleme 41/87 (%47; fotoğraflarda %55, ötekilerde %36). 10 eklemedeki %50 hedefi bu yüzden yalnızca fotoğraflarda tuttu, büyük olasılıkla küçük dosyalarda çöpler birbirine çok yakın düştüğü için. 275 sağlam dosyanın hiçbiri değişmedi. 20.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok.
 
 ## 12. Fazlar
 

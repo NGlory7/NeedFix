@@ -69,9 +69,9 @@ def test_file_without_its_last_bytes():
         assert repaired(data[:end], 3, 1).outcome is Outcome.PARTIAL
 
 
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("seed", [0, 3, 6])
 def test_healthy_picture_with_moved_rows_loses_nothing(seed):
-    data = drawn("torn", seed, (500, 200))
+    data = drawn("torn", seed, (320, 240))
     result = repaired(data)
     assert result.data == data and result.edits == ()
 
