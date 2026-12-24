@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from needfix import __version__, messages
-from needfix.bench import iter_cases, run_bench, run_repair_bench
+from needfix.bench import DEFAULT_SIZE, iter_cases, run_bench, run_repair_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import check_output, read_input, write_output
@@ -72,7 +72,7 @@ def _corrupt(args: argparse.Namespace) -> int:
 
 
 def _bench(args: argparse.Namespace) -> int:
-    if any(number is not None and number < 1 for number in (args.limit, args.as_png)):
+    if any(number is not None and number < 1 for number in (args.limit, args.as_png, args.size)):
         raise NeedFixError(messages.NOT_POSITIVE)
     _check_jobs(args.jobs)
     _check_jobs(args.search_jobs)
@@ -82,7 +82,8 @@ def _bench(args: argparse.Namespace) -> int:
         args.seed,
         insertions=args.count,
         limit=args.limit,
-        as_png=args.as_png,
+        convert=FileType.PNG if args.as_png else args.convert,
+        convert_size=args.as_png or args.size,
     )
     if args.repair:
         repaired = run_repair_bench(cases, args.budget, args.jobs, args.search_jobs)
@@ -257,6 +258,16 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument("--count", type=int, default=10, metavar="N", help=messages.COUNT_HELP)
     command.add_argument("--limit", type=int, metavar="N", help=messages.LIMIT_HELP)
     command.add_argument("--repair", action="store_true", help=messages.BENCH_REPAIR_HELP)
+    command.add_argument(
+        "--as",
+        dest="convert",
+        type=FileType,
+        choices=(FileType.PNG, FileType.GIF, FileType.BMP),
+        help=messages.AS_HELP,
+    )
+    command.add_argument(
+        "--size", type=int, default=DEFAULT_SIZE, metavar="PİKSEL", help=messages.SIZE_HELP
+    )
     command.add_argument("--as-png", type=int, metavar="PİKSEL", help=messages.AS_PNG_HELP)
     command.add_argument(
         "--search-jobs", type=int, default=1, metavar="N", help=messages.SEARCH_JOBS_HELP

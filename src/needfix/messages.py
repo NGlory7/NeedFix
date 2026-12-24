@@ -25,7 +25,9 @@ BENCH_HELP = "klasördeki görselleri bozup başarıyı ölçer"
 BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişmez"
 BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: %(default)s)"
 BENCH_REPAIR_HELP = "türü tanımayı değil, onarımı ölç"
-AS_PNG_HELP = "her türden görseli önce en çok bu boyda bir PNG'ye çevir; dosyalar değişmez"
+AS_HELP = "her türden görseli önce bu türe çevir; dosyalar değişmez"
+SIZE_HELP = "çevrilen görselin en uzun kenarı (varsayılan 420)"
+AS_PNG_HELP = "--as png --size PİKSEL ile aynı"
 SEARCH_JOBS_HELP = "her onarımın kullandığı işlem sayısı (varsayılan: %(default)s)"
 LIMIT_HELP = "en fazla bu kadar dosya seç (varsayılan: hepsi)"
 JOBS_HELP = "aynı anda çalışan işlem sayısı (varsayılan: %(default)s)"
@@ -338,18 +340,21 @@ def repair_bench(
     insertions: int,
     falsely_verified: int,
     seconds: Sequence[float],
-    jpeg: tuple[int, int, float] | None = None,
+    pictures: tuple[int, int, float] | None = None,
 ) -> str:
-    """`jpeg` holds how many JPEG pictures are nearly right, how many there are, and the mean
-    share that is right."""
+    """`pictures` holds how many pictures without checksums are nearly right, how many there
+    are, and the mean share that is right."""
     title = f"Birebir geri gelen dosyalar ({insertions} çöp ve bozuk başlık)"
     return "\n".join(
         [
             *_table(title, exact),
             "",
             *(
-                [f"Resmin %95'i doğru : {jpeg[0]}/{jpeg[1]} JPEG, ortalama %{100 * jpeg[2]:.0f}"]
-                if jpeg
+                [
+                    f"Resmin %95'i doğru : {pictures[0]}/{pictures[1]}, "
+                    f"ortalama %{100 * pictures[2]:.0f}"
+                ]
+                if pictures
                 else []
             ),
             f"Yanlış doğrulanan : {falsely_verified}",

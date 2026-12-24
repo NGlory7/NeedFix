@@ -1,5 +1,8 @@
+import io
+
 import pytest
 from images import SAMPLES, jpeg_photo, png
+from PIL import Image
 
 from needfix.bench import iter_cases, right_share, run_bench, run_repair_bench
 from needfix.cli import main
@@ -132,7 +135,16 @@ def test_repair_bench_command(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "option", ["--jobs=0", "--limit=0", "--budget=0", "--count=-1", "--as-png=0", "--search-jobs=0"]
+    "option",
+    [
+        "--jobs=0",
+        "--limit=0",
+        "--budget=0",
+        "--count=-1",
+        "--as-png=0",
+        "--size=0",
+        "--search-jobs=0",
+    ],
 )
 def test_bad_numbers_are_user_errors(tmp_path, option, capsys):
     assert main(["bench", str(png_folder(tmp_path, 1)), "--repair", option]) == 2
@@ -142,7 +154,7 @@ def test_bad_numbers_are_user_errors(tmp_path, option, capsys):
 def test_photos_are_measured_as_png(tmp_path):
     photo = SAMPLES[FileType.JPEG](320, 240)
     (tmp_path / "a.jpg").write_bytes(photo)
-    cases = list(iter_cases(tmp_path, seed=1, insertions=1, as_png=100, types=[FileType.PNG]))
+    cases = list(iter_cases(tmp_path, seed=1, insertions=1, convert=FileType.PNG, convert_size=100))
     assert [case.style for case in cases] == list(JunkStyle)
     for case in cases:
         assert case.type is FileType.PNG
@@ -152,6 +164,26 @@ def test_photos_are_measured_as_png(tmp_path):
     assert (tmp_path / "a.jpg").read_bytes() == photo
     counts = run_repair_bench(cases, budget=20, jobs=1).counts
     assert sum(count.exact for count in counts.values()) == 3
+
+
+@pytest.mark.parametrize("kind", [FileType.GIF, FileType.BMP])
+def test_photos_are_measured_as_other_types(tmp_path, kind):
+    (tmp_path / "a.jpg").write_bytes(SAMPLES[FileType.JPEG](320, 240))
+    cases = list(iter_cases(tmp_path, seed=1, insertions=1, convert=kind, convert_size=100))
+    assert len(cases) == 3 and {case.type for case in cases} == {kind}
+    with Image.open(io.BytesIO(cases[0].original)) as image:
+        assert image.size == (100, 75) and image.format == kind.name
+    nearly, total, share = run_repair_bench(cases, budget=20, jobs=1).pictures
+    assert total == 3 and nearly >= 2 and share > 0.7
+
+
+def test_as_png_is_short_for_as_and_size(tmp_path, capsys):
+    (tmp_path / "a.jpg").write_bytes(SAMPLES[FileType.JPEG](320, 240))
+    command = ["bench", str(tmp_path), "--repair", "--count=1", "--jobs=1"]
+    assert main([*command, "--as-png=90"]) == 0
+    first = capsys.readouterr().out.splitlines()[:4]
+    assert main([*command, "--as=png", "--size=90"]) == 0
+    assert capsys.readouterr().out.splitlines()[:4] == first and "PNG" in first[-1]
 
 
 def test_search_jobs_reach_the_repair(tmp_path, monkeypatch):
@@ -174,7 +206,7 @@ def test_jpeg_pictures_are_compared_by_what_is_seen(tmp_path, capsys):
     nearly, total, share = summary.pictures
     assert total == 3 and 0 <= nearly <= 3 and 0.3 < share <= 1
     assert main(["bench", str(tmp_path), "--repair", "--count", "1", "--budget", "5"]) == 0
-    assert "/3 JPEG" in capsys.readouterr().out
+    assert "/3, ortalama" in capsys.readouterr().out
 
 
 def test_right_share():

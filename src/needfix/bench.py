@@ -19,6 +19,8 @@ from needfix.formats.png import SIGNATURE
 from needfix.identify import FileType, identify
 from needfix.workers import run_all
 
+DEFAULT_SIZE = 420
+"""The longest side of pictures that are turned into another format."""
 _SUFFIXES = {
     ".png": FileType.PNG,
     ".jpg": FileType.JPEG,
@@ -146,6 +148,21 @@ def _to_png(data: bytes, size: int) -> bytes:
     return start + len(picture).to_bytes(4) + body + zlib.crc32(body).to_bytes(4) + last
 
 
+def _converted(data: bytes, file_type: FileType, size: int) -> bytes:
+    """The picture in another format, and no side longer than `size`."""
+    if file_type is FileType.PNG:
+        return _to_png(data, size)
+    with Image.open(io.BytesIO(data)) as image:
+        small = image.convert("RGB")
+    small.thumbnail((size, size))
+    buffer = io.BytesIO()
+    if file_type is FileType.GIF:
+        small.quantize(256).save(buffer, "GIF")
+    else:
+        small.save(buffer, file_type.name)
+    return buffer.getvalue()
+
+
 def iter_cases(
     folder: Path,
     seed: int,
@@ -154,16 +171,17 @@ def iter_cases(
     insertions: int = 10,
     limit: int | None = None,
     types: Iterable[FileType] = tuple(FileType),
-    as_png: int | None = None,
+    convert: FileType | None = None,
+    convert_size: int = DEFAULT_SIZE,
 ) -> Iterator[BenchCase]:
     """Damage every suitable image below the folder once with each style of junk.
 
-    With a limit, the seed chooses that many files. With `as_png`, images of every type
-    are first turned into PNG files of at most that many pixels on a side.
+    With a limit, the seed chooses that many files. With `convert`, images of every type
+    are first turned into files of that one, with at most `convert_size` pixels on a side.
     """
     if not folder.is_dir():
         raise NeedFixError(messages.not_a_folder(folder))
-    if as_png is not None:
+    if convert is not None:
         types = tuple(FileType)
     files = (file for file in _suitable_files(folder, min_bytes, max_bytes) if file[1] in types)
     if limit is not None:
@@ -173,8 +191,8 @@ def iter_cases(
             file for file in _suitable_files(folder, min_bytes, max_bytes) if file[0] in chosen
         )
     for path, file_type, original in files:
-        if as_png is not None:
-            file_type, original = FileType.PNG, _to_png(original, as_png)
+        if convert is not None:
+            file_type, original = convert, _converted(original, convert, convert_size)
         name = path.relative_to(folder).as_posix()
         for style in JunkStyle:
             # A seed of its own for each case, independent of the other files.

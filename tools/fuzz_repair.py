@@ -1,10 +1,10 @@
 """Damage small files at random and check that a wrong repair is never called verified.
 
-    python tools/fuzz_repair.py --type jpeg --cases 20000 --jobs 12 --seed 1
+    python tools/fuzz_repair.py --type gif --cases 20000 --jobs 12 --seed 1
 
 Prints how the repairs ended. Every wrong result that was called verified, every crash and
 every repair that took far too long is described so that it can be repeated, and makes the
-exit code 1. A JPEG file must never be called verified.
+exit code 1. Only a PNG file may ever be called verified.
 """
 
 import argparse
@@ -23,11 +23,14 @@ from needfix.edits import apply_edits
 from needfix.errors import NeedFixError
 from needfix.formats import repair
 from needfix.formats.base import Outcome
+from needfix.formats.bmp import read_info
+from needfix.formats.gif import blocks
 from needfix.formats.jpeg import segments
 from needfix.identify import FileType
 
 MODES = ("L", "RGB", "RGBA", "LA", "P", "1")
 JPEG_MODES = ("L", "RGB", "RGB", "RGB", "CMYK")
+BMP_MODES = ("1", "L", "P", "RGB", "RGB", "RGBA")
 _LATE = 8.0  # seconds more than the budget; the computer may be busy
 NAMES = (b"IHDR", b"IDAT", b"IEND", b"tEXt", b"PLTE", b"gAMA", b"iTXt")
 
@@ -85,10 +88,48 @@ def jpeg_picture(rng: random.Random) -> bytes:
     return buffer.getvalue()
 
 
+def _colourful(rng: random.Random, size: tuple[int, int]) -> Image.Image:
+    ramp = Image.linear_gradient("L").rotate(90 * rng.randrange(4)).resize(size)
+    noise = Image.frombytes("L", size, rng.randbytes(size[0] * size[1]))
+    blue = Image.blend(ramp, noise, rng.choice((0.0, 0.1, 1.0)))
+    return Image.merge("RGB", (ramp, noise if rng.random() < 0.2 else ramp, blue))
+
+
+def gif_picture(rng: random.Random) -> bytes:
+    """One picture or a short animation, with few or many colours."""
+    size = rng.randint(1, 150), rng.randint(1, 100)
+    count = rng.choice((1, 1, 1, 2, 4))
+    frames = [
+        _colourful(rng, size).quantize(rng.choice((2, 7, 16, 100, 256))) for _ in range(count)
+    ]
+    options: dict[str, object] = {"interlace": rng.randrange(2)}
+    if count > 1:
+        options |= {"save_all": True, "append_images": frames[1:], "loop": 0, "duration": 80}
+    if rng.random() < 0.2:
+        options["comment"] = rng.randbytes(rng.randint(1, 300))
+    buffer = io.BytesIO()
+    frames[0].save(buffer, "GIF", **options)
+    return buffer.getvalue()
+
+
+def bmp_picture(rng: random.Random) -> bytes:
+    """All numbers of bits, and now and then bytes that belong to nothing at the end."""
+    size = rng.randint(1, 200), rng.randint(1, 120)
+    buffer = io.BytesIO()
+    _colourful(rng, size).convert(rng.choice(BMP_MODES)).save(buffer, "BMP")
+    return buffer.getvalue() + rng.choice((b"", b"", b"\0\0", rng.randbytes(rng.randint(1, 90))))
+
+
 def borders(data: bytes) -> list[int]:
     if data.startswith(b"\xff\xd8"):
         found, start = segments(data)
         return [0, 2, *(segment.end for segment in found), start, len(data)]
+    if data.startswith(b"GIF"):
+        parts = blocks(data)
+        return [0, *(part.offset + part.length for part in parts)]
+    if data.startswith(b"BM"):
+        info = read_info(data)
+        return [0, 14, 54, info.start if info else 54, len(data)]
     places, position = [0, 8], 8
     while position < len(data):
         position += struct.unpack_from(">I", data, position)[0] + 12
@@ -124,10 +165,18 @@ def pixels(data: bytes) -> tuple[tuple[int, int], str, bytes]:
         return image.size, image.mode, image.convert("RGBA").tobytes()
 
 
+MAKERS = {
+    FileType.PNG: picture,
+    FileType.JPEG: jpeg_picture,
+    FileType.GIF: gif_picture,
+    FileType.BMP: bmp_picture,
+}
+
+
 def one_case(file_type: FileType, seed: int, budget: float) -> tuple[str, str]:
     rng = random.Random(seed)
     is_png = file_type is FileType.PNG
-    original = picture(rng) if is_png else jpeg_picture(rng)
+    original = MAKERS[file_type](rng)
     damaged, log = damage(original, rng)
     begin = time.monotonic()
     try:
@@ -138,8 +187,6 @@ def one_case(file_type: FileType, seed: int, budget: float) -> tuple[str, str]:
         return "crash", f"seed {seed}: {type(error).__name__}: {error}; {', '.join(log)}"
     if time.monotonic() - begin > budget + _LATE:
         return "LATE", f"seed {seed}: {time.monotonic() - begin:.0f} s; {', '.join(log)}"
-    if result is None:
-        return "unsupported", ""
     if apply_edits(damaged, result.edits) != result.data:
         return "WRONG", f"seed {seed}: the edits do not lead to the result; {', '.join(log)}"
     if not is_png:
@@ -164,7 +211,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    parser.add_argument("--type", choices=("png", "jpeg"), default="png")
+    parser.add_argument("--type", choices=list(FileType), type=FileType, default="png")
     parser.add_argument("--cases", type=int, default=2000)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1, help="number of the first case")
@@ -176,7 +223,7 @@ def main() -> int:
             range(first, min(first + 50, args.seed + args.cases))
             for first in range(args.seed, args.seed + args.cases, 50)
         ]
-        types = [FileType(args.type)] * len(parts)
+        types = [args.type] * len(parts)
         for results in pool.map(cases, types, parts, [args.budget] * len(parts)):
             for outcome, detail in results:
                 counts[outcome] += 1
