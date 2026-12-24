@@ -368,15 +368,15 @@ class _Repair:
         if not ways:
             return None
         _, place, length, found = self._fitting(sorted(ways.values(), key=lambda way: way[0]))
-        colours = found.offset + DESCRIPTOR + length
-        if found.picture and colours <= place < found.picture.data - 1:
-            size = found.picture.data - 1 - colours + length
-            damaged = data[place : place + size]
+        begin = found.offset + DESCRIPTOR
+        if found.picture and begin <= place < found.picture.data - 1:
+            # Any place among the colours leads to the same picture data.
             start = found.picture.data - 1
-            head = data[found.offset : found.offset + DESCRIPTOR]
-            at = self._place_in_colours(damaged, length, start, self._head, head)
-            self._loose = _Loose(place, damaged, length, at)
-            place += at
+            damaged = data[begin:start]
+            head = data[found.offset : begin]
+            place = self._place_in_colours(damaged, length, start, self._head, head)
+            self._loose = _Loose(begin, damaged, length, place)
+            place += begin
             found = replace(found, picture=replace(found.picture, palette=self._loose.palette))
         self._delete(place, length)
         return found
@@ -417,7 +417,8 @@ class _Repair:
         picture = found.picture
         if picture is None:
             return 0.0
-        cost = 0.0
+        # A picture must not disappear in a comment that is far too long.
+        cost = (found.offset - offset) / 1000
         if picture.code_size != _bits(picture.palette):
             cost += 2 * _UNLIKELY
         if (picture.width, picture.height) != self._screen:

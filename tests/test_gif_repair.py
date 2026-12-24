@@ -198,6 +198,29 @@ def test_junk_in_front_of_a_picture():
             assert len(frames(result.data)) == 2
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_junk_among_the_colours_of_one_picture(seed):
+    original = gif(Frame(picture(300, 220)), Frame(picture(300, 220, 200, 1), local=True))
+    part = pictures(original)[1]
+    begin = part.offset + 10
+    place = random.Random(seed).randrange(begin + 60, part.data - 60)
+    result = repaired(with_junk(original, [place], seed, 11))
+    before, after = (pictures(data)[1].palette for data in (original, result.data))
+    wrong = sum(before[i : i + 3] != after[i : i + 3] for i in range(0, 600, 3))
+    assert wrong < 40
+
+
+def test_no_picture_is_lost_with_junk_among_its_own_colours():
+    """A shorter deletion can turn the parts in front of the picture into one long one."""
+    images = [Frame(picture(120, 90, 64, seed), local=True) for seed in range(3)]
+    original = gif(*images, extras=LOOP + COMMENT + COMMENT)
+    for part in pictures(original):
+        for place in range(part.offset + 10, part.data - 1, 13):
+            result = repaired(with_junk(original, [place], place, 17))
+            assert len(frames(result.data)) == 3, place
+            assert result.outcome is Outcome.OPENS
+
+
 def test_missing_end_and_hidden_data():
     original = photo()
     result = repaired(original[:-1])
