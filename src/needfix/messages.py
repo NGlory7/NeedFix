@@ -37,7 +37,6 @@ BUDGET_HELP = "en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 
 STRUCTURE_NOT_SUPPORTED = "Bu tür için ayrıntılı inceleme henüz yok."
 INCOMPLETE = "Dosyanın zorunlu parçalarından biri eksik veya yanlış yerde."
-NOT_CHECKED = "Bu tür bir JPEG'in resim verisi denetlenemiyor, yalnızca başlığına bakıldı."
 INTERRUPTED = "İptal edildi."
 HINTS_TITLE = "Önce bakılacak yerler (kanıt değil, ipucu):"
 
@@ -48,14 +47,6 @@ BAD_BUDGET = "Süre sıfırdan büyük bir sayı olmalı."
 NOT_POSITIVE = "Dosya, piksel ve işlem sayısı en az 1 olmalı."
 SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
-NOT_PROVEN = (
-    "Bölümler ve blok sayısı tutuyor. JPEG'de sağlama toplamı olmadığı için resmin kendisi "
-    "kanıtlanamaz; renk ve kayma izlerine 'needfix repair' bakar."
-)
-NOTHING_FOUND = (
-    "Onarılacak bir şey bulunamadı, dosya sağlam görünüyor. JPEG'de sağlama toplamı olmadığı "
-    "için bu kanıtlanamaz."
-)
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
 UNSOLVED_TITLE = "Çözülemeyen yerler:"
 SUSPICIOUS_TITLE = "Şüpheli yerler (burada çöp olabilir, ama resmin kendisi de böyle olabilir):"
@@ -377,6 +368,10 @@ _LABELS = {
     "trailing": "dosya sonu",
     "unknown": "tanınmayan",
     "scan": "resim",
+    "header": "başlık",
+    "palette": "renkler",
+    "pixels": "resim",
+    "rest": "ek veri",
 }
 
 
@@ -430,6 +425,33 @@ def repair_unsolved(region: Region) -> str:
 
 def repair_output(path: Path | None) -> str:
     return f"Çıktı   : {path or 'yazılmadı'}"
+
+
+_IN = {FileType.JPEG: "JPEG'de", FileType.GIF: "GIF'te", FileType.BMP: "BMP'de"}
+_OF = {FileType.JPEG: "JPEG'in", FileType.GIF: "GIF'in", FileType.BMP: "BMP'nin"}
+_FITS = {
+    FileType.JPEG: "Bölümler ve blok sayısı tutuyor.",
+    FileType.GIF: "Bölümler ve piksel sayısı tutuyor.",
+    FileType.BMP: "Başlık ve dosyanın boyu tutuyor.",
+}
+
+
+def not_proven(file_type: FileType) -> str:
+    text = f"{_FITS[file_type]} {_IN[file_type]} sağlama toplamı olmadığı için resmin kendisi "
+    if file_type is FileType.JPEG:
+        return text + "kanıtlanamaz; renk ve kayma izlerine 'needfix repair' bakar."
+    return text + "kanıtlanamaz."
+
+
+def nothing_found(file_type: FileType) -> str:
+    return (
+        f"Onarılacak bir şey bulunamadı, dosya sağlam görünüyor. {_IN[file_type]} sağlama "
+        "toplamı olmadığı için bu kanıtlanamaz."
+    )
+
+
+def not_checked(file_type: FileType) -> str:
+    return f"Bu tür bir {_OF[file_type]} resim verisi denetlenemiyor, yalnızca başlığına bakıldı."
 
 
 def scan_type(file_type: FileType, match: SignatureMatch) -> str:

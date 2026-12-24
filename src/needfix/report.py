@@ -65,9 +65,9 @@ def render_text(report: ScanReport) -> str:
         if not report.structure.complete:
             lines.append(messages.INCOMPLETE)
         if not report.structure.checked:
-            lines.append(messages.NOT_CHECKED)
-        elif report.file_type is FileType.JPEG and report.structure.healthy:
-            lines.append(messages.NOT_PROVEN)
+            lines.append(messages.not_checked(report.file_type))
+        elif report.file_type is not FileType.PNG and report.structure.healthy:
+            lines.append(messages.not_proven(report.file_type))
         damaged = [r for r in report.structure.regions if not r.healthy]
         if damaged:
             lines += ["", *(messages.scan_region(region) for region in damaged)]
@@ -118,7 +118,7 @@ def render_repair(
         return "\n".join([*lines, messages.NOTHING_TO_REPAIR])
     nothing = not result.edits and not result.unsolved and result.checked and result.in_time
     if result.outcome is Outcome.OPENS and nothing:
-        return "\n".join([*lines, messages.NOTHING_FOUND])
+        return "\n".join([*lines, messages.nothing_found(file_type)])
 
     deleted = [e for e in result.edits if e.kind is EditKind.DELETE and e.reason == "junk"]
     if deleted:
@@ -140,7 +140,7 @@ def render_repair(
 
     lines.append(messages.repair_outcome(result.outcome, result.checks_passed, result.checks_total))
     if not result.checked:
-        lines.append(messages.NOT_CHECKED)
+        lines.append(messages.not_checked(file_type))
     if not result.in_time:
         lines.append(messages.TIME_IS_UP)
     if output or result.edits:

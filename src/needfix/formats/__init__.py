@@ -1,6 +1,6 @@
 """Knowledge about individual file formats."""
 
-from needfix.formats import jpeg_repair, jpeg_scan, png, png_repair
+from needfix.formats import bmp, jpeg_repair, jpeg_scan, png, png_repair
 from needfix.formats.base import Outcome, Region, RepairResult, Structure
 from needfix.identify import FileType
 
@@ -16,6 +16,8 @@ def analyze(file_type: FileType, data: bytes) -> Structure | None:
         return png.analyze(data)
     if file_type is FileType.JPEG:
         return jpeg_scan.analyze(data)
+    if file_type is FileType.BMP:
+        return bmp.analyze(data)
     return None
 
 

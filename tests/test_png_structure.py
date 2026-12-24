@@ -93,7 +93,7 @@ def test_nothing_recognisable(data):
     assert not structure.regions[0].healthy and structure.regions[0].length == len(data)
 
 
-@pytest.mark.parametrize("kind", [FileType.GIF, FileType.BMP])
+@pytest.mark.parametrize("kind", [FileType.GIF])
 def test_other_types_are_not_supported_yet(kind):
     assert analyze(kind, SAMPLES[kind]()) is None
 
