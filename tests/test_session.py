@@ -12,10 +12,12 @@ from images import chunk, photo, png, png_of_kind
 from PIL import Image
 
 from needfix.deletions import remove
+from needfix.errors import NeedFixError
 from needfix.formats import analyze
 from needfix.formats.base import Outcome
 from needfix.identify import FileType
-from needfix.session import BadActionError, By, Phase, Session, StaleError
+from needfix.screens import SCREENS, open_session
+from needfix.session import BadActionError, By, Phase, StaleError
 
 PHOTO = photo()
 START = 41  # the content of the only IDAT
@@ -42,7 +44,7 @@ def session_of():
     sessions = []
 
     def make(data, budget=1.0, jobs=1):
-        sessions.append(Session(data, budget, jobs))
+        sessions.append(open_session(FileType.PNG, data, budget, jobs))
         sessions[-1].start()
         return sessions[-1]
 
@@ -67,6 +69,13 @@ def cut_by_hand(session, view, junk):
 
 def same(data, one, other):
     return remove(data, (one,)) == remove(data, (other,))
+
+
+def test_every_screen_opens_its_session():
+    kinds = {file_type: type(open_session(file_type, b"")) for file_type in SCREENS}
+    assert FileType.PNG in kinds and len(set(kinds.values())) == len(SCREENS)
+    with pytest.raises(NeedFixError):
+        open_session(FileType.GIF, b"")
 
 
 def test_easy_file_is_solved_without_a_question(session_of):
@@ -299,7 +308,7 @@ def test_pictures_of_every_kind(session_of, kind):
 def test_close_leaves_no_process(moment):
     before = set(multiprocessing.active_children())
     data, _ = with_junk(PHOTO, places(8, 3), 3)
-    session = Session(data, 1.0, 3)
+    session = open_session(FileType.PNG, data, 1.0, 3)
     session.start()
     time.sleep(moment)
     start = time.monotonic()
@@ -319,7 +328,7 @@ ACTIONS = st.lists(
 def test_any_order_of_actions_keeps_the_rules(actions):
     original = png_of_kind("sixteen-bit", 60, 40)
     data, junk = with_junk(original, [200, 500, 800, 1100], 2)
-    session = Session(data, 0.05, 1)
+    session = open_session(FileType.PNG, data, 0.05, 1)
     session.start()
     try:
         for name, number in actions:
@@ -350,8 +359,8 @@ def test_any_order_of_actions_keeps_the_rules(actions):
 
 @pytest.mark.parametrize(("least", "unsure"), [(1e9, True), (0.0, False)])
 def test_guesses_that_do_not_stand_out_are_marked(session_of, monkeypatch, least, unsure):
-    monkeypatch.setattr("needfix.session._CLEAR_LEAD", 1e9)  # always ask
-    monkeypatch.setattr("needfix.session._CLEAR_GAIN", least)
+    monkeypatch.setattr("needfix.png_session._CLEAR_LEAD", 1e9)  # always ask
+    monkeypatch.setattr("needfix.png_session._CLEAR_GAIN", least)
     data, _ = with_junk(PHOTO, [9000, 22000, 34000, 47000], 5)
     view = settled(session_of(data, budget=0.1))
     assert view.phase is Phase.ASKING and view.unsure is unsure
@@ -434,7 +443,7 @@ def test_saving_early_keeps_everything_that_is_known(session_of, monkeypatch):
     def no_search(*args, **options):
         raise AssertionError("everything is known already")
 
-    monkeypatch.setattr("needfix.session.repair_with_puzzle", no_search)
+    monkeypatch.setattr("needfix.png_session.repair_with_puzzle", no_search)
     result = session.output()
     known = regions[3].offset + 8 + 2500  # the next junk is behind it
     assert result.data[:33] == original[:33]

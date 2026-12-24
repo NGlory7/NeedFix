@@ -13,7 +13,9 @@ from images import photo, png, png_of_kind
 
 from needfix import messages
 from needfix.cli import main
-from needfix.session import Phase, Session
+from needfix.identify import FileType
+from needfix.screens import open_session
+from needfix.session import Phase
 
 flask = pytest.importorskip("flask")
 
@@ -40,7 +42,7 @@ class Screen:
 
     def __init__(self, data, tmp_path, budget=0.1):
         self.output = tmp_path / "a.fixed.png"
-        self.session = Session(data, budget, 1)
+        self.session = open_session(FileType.PNG, data, budget, 1)
         self.session.start()
 
         def save(content, force):

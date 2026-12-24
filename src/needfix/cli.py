@@ -19,7 +19,8 @@ from needfix.files import check_output, read_input, write_output
 from needfix.formats import REPAIRABLE, Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
-from needfix.session import DEFAULT_BUDGET, Session, is_supported
+from needfix.screens import SCREENS, open_session
+from needfix.session import DEFAULT_BUDGET
 from needfix.workers import DEFAULT_JOBS
 
 EXIT_OK = 0
@@ -171,7 +172,7 @@ def _ui(args: argparse.Namespace) -> int:
     if identification.best is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
-    if not is_supported(identification.best.type):
+    if identification.best.type not in SCREENS:
         if identification.best.type in REPAIRABLE:
             raise NeedFixError(messages.no_screen(identification.best.type))
         raise NeedFixError(messages.cannot_repair(identification.best.type))
@@ -186,7 +187,8 @@ def _ui(args: argparse.Namespace) -> int:
         write_output(output, content, source=source, force=force)
         return output.resolve()
 
-    serve(Session(data, args.budget, args.jobs), save, source.name, not args.no_browser)
+    session = open_session(identification.best.type, data, args.budget, args.jobs)
+    serve(session, save, source.name, not args.no_browser)
     return EXIT_OK
 
 

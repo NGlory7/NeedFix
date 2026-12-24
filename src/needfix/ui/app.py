@@ -20,7 +20,7 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 from needfix import messages
 from needfix.errors import NeedFixError
 from needfix.formats import Outcome
-from needfix.session import Session, StaleError
+from needfix.session import AnySession, StaleError
 
 ADDRESS = "127.0.0.1"
 _HOSTS = {ADDRESS, "localhost"}
@@ -39,7 +39,7 @@ type Save = Callable[[bytes, bool], Path]
 """Writes the file and returns where it is. The flag allows to overwrite another file."""
 
 
-def create_app(session: Session, token: str, save: Save, name: str) -> Flask:
+def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = _MOST_BODY
     saving = threading.Lock()
@@ -169,7 +169,7 @@ class _Quiet(WSGIRequestHandler):
         """Requests are no news for the user."""
 
 
-def serve(session: Session, save: Save, name: str, open_browser: bool) -> None:
+def serve(session: AnySession, save: Save, name: str, open_browser: bool) -> None:
     """Show the screen until the user stops the program."""
     token = secrets.token_urlsafe(32)
     app = create_app(session, token, save, name)
