@@ -41,6 +41,9 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
 .notch:focus-visible { outline: 3px solid var(--ink); outline-offset: 0; clip-path: none; }
 .ask-panel > .hint { border-left: 4px solid var(--ask); background: var(--ask-wash); padding: 8px 12px; margin: 14px 0 10px; }
 .fault { position: absolute; left: 58px; right: -34px; border-top: 2px dashed var(--ask); pointer-events: none; }
+/* A spot instead of a row: a square ring that leaves the picture under it visible. */
+.over { position: absolute; inset: 0 0 0 58px; pointer-events: none; }
+.spot { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 3px solid var(--ask); box-shadow: 0 0 0 1px var(--ink), inset 0 0 0 1px var(--ink); }
 .caption { margin: 9px 0 0 58px; font-size: 14px; color: var(--soft); min-height: 21px; }
 .caption b { color: var(--ink); font-weight: 600; }
 
@@ -90,5 +93,5 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
   .desk { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-inline: 14px; }
   .fault { right: 0; } .top, .bytes { padding-inline: 14px; } .note { padding-inline: 14px; }
 }
-@media (max-width: 460px) { .frame { padding-left: 44px; } .aim { left: 44px; } .turn { margin-left: 0; } .notch { width: 44px; } .fault { left: 44px; } .caption { margin-left: 0; } .top .actions { margin-left: 0; } }
+@media (max-width: 460px) { .frame { padding-left: 44px; } .aim { left: 44px; } .over { left: 44px; } .turn { margin-left: 0; } .notch { width: 44px; } .fault { left: 44px; } .caption { margin-left: 0; } .top .actions { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

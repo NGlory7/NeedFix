@@ -6,17 +6,18 @@ const $ = (id) => document.getElementById(id);
 const THUMB_WIDTH = 480;
 const FIRST_CHOICES = 6;
 const LINES = 6;
+const NOW = -1; // the picture as it is, to compare the choices with
 
 let texts = {};
 let file = { name: "", kind: "", length: 0 };
 let view = null;
 let mode = "choose"; // or "own", when bytes are chosen by hand
-let picked = 0;
+let picked = 0; // or NOW
 let more = false; // whether all choices are shown
 let selected = null; // { offset, length } of what would be deleted
 let shown = null; // index of the cut that is looked at
 let focus = 0; // the first byte of interest
-let aimed = null; // the row that the keyboard points at
+let aimed = null; // { row, column } that the keyboard points at
 let dragFrom = null;
 let busy = false;
 let saving = false;
@@ -79,6 +80,9 @@ const same = (a, b) => a && b && a.offset === b.offset && a.length === b.length;
 const inside = (i, piece) => i >= piece.offset && i < piece.offset + piece.length;
 const working = () => view.phase === "working" || busy;
 const complete = () => view.phase === "solved" || view.phase === "opens";
+const checking = () => view.phase === "check"; // only a person can tell whether that is all
+const inSquares = () => view.unit !== null; // the picture goes wrong at a spot, not from a row on
+const placeOf = (row, column) => (inSquares() ? { row, column } : { row });
 const rowText = (row) => row + 1;
 
 function element(name, className, text) {
@@ -120,7 +124,7 @@ async function act(path, body) {
 
 const cut = () => selected && !working() && act("/api/cut", selected);
 const undo = () => view.can_undo && !busy && act("/api/undo", {});
-const lookAt = (row) => view.can_guess && !working() && act("/api/look", { row });
+const lookAt = (spot) => view.can_guess && !working() && act("/api/look", spot);
 
 async function save(force) {
   if (saving) return;
@@ -128,7 +132,8 @@ async function save(force) {
   drawTop();
   try {
     const { path, outcome } = await (await ask("/api/save", { force })).json();
-    note(say(outcome === "verified" ? "saved" : "saved_partial", { path }));
+    const checked = outcome === "opens" && inSquares() ? "saved_check" : "saved_partial";
+    note(say(outcome === "verified" ? "saved" : checked, { path }));
   } catch (error) {
     if (error.reason !== "exists") {
       note(error instanceof Refused ? error.message : texts.lost);
@@ -165,6 +170,13 @@ function take(next) {
 }
 
 function select(index) {
+  if (index === NOW && inSquares()) {
+    picked = NOW;
+    shown = selected = null;
+    mode = "choose";
+    focus = view.broken_at ?? focus;
+    return;
+  }
   const choice = view.choices[index];
   if (!choice) return;
   picked = index;
@@ -210,14 +222,23 @@ function drawTop() {
   const gone = view.cuts.reduce((sum, one) => sum + one.length, 0);
   const total = view.surplus;
   const text = total === 0 ? "left_none" : gone >= total ? "left_all" : "left";
-  $("left").textContent = say(text, { total, gone });
+  $("left").textContent = file.kind === "JPEG" ? squaresLeft() : say(text, { total, gone });
+  $("gauge").parentElement.hidden = file.kind === "JPEG";
   $("gauge").style.width = total ? Math.min(100, (gone / total) * 100) + "%" : "0";
   const done = view.phase === "solved";
+  const ready = complete() || checking();
   document.body.classList.toggle("done", done);
   $("undo").disabled = !view.can_undo || busy;
-  $("save").textContent = complete() ? texts.save : texts.save_as_is;
-  $("save").className = complete() ? "solid" : "plain";
+  $("save").textContent = ready ? texts.save : texts.save_as_is;
+  $("save").className = ready ? "solid" : "plain";
   $("save").disabled = saving || !view.size;
+}
+
+function squaresLeft() {
+  const over = view.units_over;
+  if (over === null) return working() ? texts.units_unknown : "";
+  if (over === 0) return view.outcome === "opens" ? texts.units_right : texts.units_unreadable;
+  return say(over > 0 ? "units_over" : "units_missing", { count: Math.ceil(Math.abs(over)) });
 }
 
 /* --- drawing: the picture -------------------------------------------------- */
@@ -261,9 +282,10 @@ function drawMarks() {
   frame.querySelectorAll(".notch").forEach((notch) => notch.remove());
   frame.classList.toggle("pointing", view.can_guess && !working() && mode === "choose");
   $("fault").hidden = true;
+  $("spot").hidden = true;
   $("aim").hidden = true;
   if (!view.size) return;
-  const height = view.size[1];
+  const [width, height] = view.size;
   const marks = [];
   const mark = (row, notch, name) => {
     notch.dataset.mark = name;
@@ -296,41 +318,58 @@ function drawMarks() {
     notch.setAttribute("aria-pressed", String(shown === index));
     mark(one.row, notch, "cut" + index);
   });
-  const broken = aimed ?? view.broken_row;
+  let broken = aimed;
+  if (!broken && view.broken_row !== null) broken = placeOf(view.broken_row, view.broken_column);
+  const known = broken !== null;
+  /* With the keyboard, any place has to be reached from somewhere. */
+  if (!known && checking()) broken = placeOf(Math.floor(height / 2), Math.floor(width / 2));
   if (complete() || broken === null) {
     spread();
     return;
   }
-  $("fault").hidden = false;
-  $("fault").style.top = (broken / height) * 100 + "%";
+  const line = $(inSquares() ? "spot" : "fault");
+  line.hidden = !known;
+  line.style.top = (broken.row / height) * 100 + "%";
+  if (inSquares()) line.style.left = (broken.column / width) * 100 + "%";
   const notch = button("?", "notch ask", () => {});
-  notch.title = say("row", { row: rowText(broken) });
-  notch.setAttribute("aria-label", texts.broken_title);
+  notch.title = where(broken);
+  notch.setAttribute("aria-label", inSquares() ? texts.broken_spot : texts.broken_title);
   if (view.can_guess && !working()) {
-    /* With the arrow keys the mark goes to another row, and Enter searches there. */
+    /* With the arrow keys the mark goes to another place, and Enter searches there. */
     notch.setAttribute("role", "slider");
     notch.setAttribute("aria-valuemin", "1");
     notch.setAttribute("aria-valuemax", String(height));
-    notch.setAttribute("aria-valuenow", String(rowText(broken)));
+    notch.setAttribute("aria-valuenow", String(rowText(broken.row)));
     notch.setAttribute("aria-valuetext", notch.title);
-    notch.onclick = () => lookAt(aimed ?? view.broken_row);
+    notch.onclick = () => lookAt(broken);
     notch.onkeydown = (event) => {
+      const [wide, high] = view.unit ?? [0, 1];
       const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[event.key];
-      if (!step) return;
+      const side = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!step && !(side && wide)) return;
       event.preventDefault();
-      aimed = Math.max(0, Math.min(height - 1, broken + step));
+      const row = Math.max(0, Math.min(height - 1, broken.row + (step ?? 0) * high));
+      const column = Math.max(0, Math.min(width - 1, (broken.column ?? 0) + (side ?? 0) * wide));
+      aimed = placeOf(row, column);
       drawMarks();
-      $("caption").textContent = say("row", { row: rowText(aimed) });
+      $("caption").textContent = where(aimed);
     };
   }
-  mark(broken, notch, "broken");
+  mark(broken.row, notch, "broken");
   spread();
 }
 
-const rowUnder = (event) => {
+const where = ({ row, column }) =>
+  say(column === undefined ? "row" : "spot", { row: rowText(row), column: rowText(column) });
+
+const placeUnder = (event) => {
   const box = $("paper").getBoundingClientRect();
-  const row = Math.floor(((event.clientY - box.top) / box.height) * view.size[1]);
-  return Math.max(0, Math.min(view.size[1] - 1, row));
+  const along = (at, start, length, size) =>
+    Math.max(0, Math.min(size - 1, Math.floor(((at - start) / length) * size)));
+  return placeOf(
+    along(event.clientY, box.top, box.height, view.size[1]),
+    along(event.clientX, box.left, box.width, view.size[0]),
+  );
 };
 const canPoint = () => view && view.size && view.can_guess && !working() && mode === "choose";
 
@@ -345,7 +384,8 @@ function drawPanel() {
   if (working()) {
     const wait = element("div", "work", texts[view.size ? "working" : "working_first"]);
     if (view.broken_row !== null) {
-      wait.textContent = say("working_row", { row: rowText(view.broken_row) });
+      const row = rowText(view.broken_row);
+      wait.textContent = inSquares() ? texts.working_spot : say("working_row", { row });
     }
     wait.append(element("i"));
     panel.replaceChildren(wait);
@@ -355,13 +395,16 @@ function drawPanel() {
     startOwn();
     draw();
   };
-  const hint = element("p", "hint", view.unsure ? texts.ask_unsure : texts.ask_elsewhere);
+  const elsewhere = inSquares() ? texts.ask_elsewhere_spot : texts.ask_elsewhere;
+  const unsure = inSquares() ? texts.ask_unsure_spot : texts.ask_unsure;
+  const hint = element("p", "hint", view.unsure ? unsure : elsewhere);
 
   if (complete()) {
     const [passed, total] = view.checks;
     const proven = view.phase === "solved";
     title.textContent = proven ? texts.done : texts.opens;
-    about.textContent = proven ? say("done_about", { passed, total }) : texts.opens_about;
+    const reason = file.kind === "JPEG" ? texts.opens_unchecked : texts.opens_about;
+    about.textContent = proven ? say("done_about", { passed, total }) : reason;
     const log = element("ol", "log");
     view.cuts.forEach((one, index) => {
       const line = element("li");
@@ -398,9 +441,19 @@ function drawPanel() {
     if (!view.can_guess) panel.append(element("p", "hint", texts.own_only));
     return;
   }
+  if (checking()) {
+    title.textContent = texts.check;
+    about.textContent = texts.check_about;
+    row.append(button(texts.check_save, "solid", () => save(false)));
+    row.append(button(texts.go_on, "plain", own));
+    panel.replaceChildren(title, about, row);
+    if (view.broken_row !== null) panel.append(element("p", "hint", texts.check_doubt));
+    panel.append(element("p", "keys", texts.check_point), element("p", "keys", texts.original_stays));
+    return;
+  }
   if (view.phase === "stuck") {
     title.textContent = texts.stuck;
-    about.textContent = view.error || texts.stuck_about;
+    about.textContent = view.error || (inSquares() ? texts.stuck_about_spot : texts.stuck_about);
     if (view.can_undo) row.append(button(texts.undo_last, "solid", undo));
     row.append(button(texts.go_on, "plain", own));
     panel.replaceChildren(title, about, row, hint);
@@ -408,12 +461,13 @@ function drawPanel() {
   }
 
   title.textContent = texts.ask;
-  about.textContent = say("ask_about", { row: rowText(view.broken_row ?? 0) });
+  const broken = { row: rowText(view.broken_row ?? 0) };
+  about.textContent = inSquares() ? texts.ask_about_spot : say("ask_about", broken);
   const sheet = element("div", "sheet");
   sheet.setAttribute("role", "radiogroup");
   sheet.setAttribute("aria-label", texts.choices);
   const count = more ? view.choices.length : Math.min(FIRST_CHOICES, view.choices.length);
-  for (let index = 0; index < count; index++) sheet.append(drawChoice(index));
+  for (let index = inSquares() ? NOW : 0; index < count; index++) sheet.append(drawChoice(index));
   panel.replaceChildren(title, about, sheet);
   if (count < view.choices.length) {
     const show = () => {
@@ -428,15 +482,18 @@ function drawPanel() {
   remove.disabled = !selected;
   row.prepend(remove);
   row.append(button(texts.none_fits, "plain", own));
-  panel.append(row, hint, element("p", "keys", texts.keys));
+  panel.append(row, hint, element("p", "keys", inSquares() ? texts.keys_spot : texts.keys));
 }
 
 function drawChoice(index) {
-  const choice = view.choices[index];
+  const choice = view.choices[index]; // none for the picture as it is
   const [width, height] = view.size;
-  const rows = Math.max(16, Math.round(width * 0.19));
-  const top = Math.max(0, Math.min(height - rows, (view.broken_row ?? 0) - Math.round(rows / 3)));
-  const chosen = index === picked && same(selected, choice);
+  let [left, top, columns, rows] = view.zoom ?? [0, 0, width, 0];
+  if (!view.zoom) {
+    rows = Math.max(16, Math.round(width * 0.19));
+    top = Math.max(0, Math.min(height - rows, (view.broken_row ?? 0) - Math.round(rows / 3)));
+  }
+  const chosen = index === picked && (choice ? same(selected, choice) : !selected);
   const made = button("", "choice", () => {
     select(index);
     draw();
@@ -446,17 +503,19 @@ function drawChoice(index) {
   made.tabIndex = chosen || (picked >= view.choices.length && index === 0) ? 0 : -1;
   made.setAttribute("role", "radio");
   made.setAttribute("aria-checked", String(chosen));
-  const values = { number: index + 1, length: choice.length, place: place(choice.offset) };
-  made.setAttribute("aria-label", say("choice_title", values));
+  if (choice) {
+    const values = { number: index + 1, length: choice.length, place: place(choice.offset) };
+    made.setAttribute("aria-label", say("choice_title", values));
+  }
   const image = element("img");
   image.alt = "";
-  image.width = Math.min(THUMB_WIDTH, width);
-  image.height = Math.round((image.width * Math.min(rows, height)) / width);
-  const { offset, length } = choice;
-  picture({ v: view.version, offset, length, top, rows, width: THUMB_WIDTH })
+  image.width = Math.min(THUMB_WIDTH, columns);
+  image.height = Math.round((image.width * Math.min(rows, height)) / columns);
+  const cutOut = choice ? { offset: choice.offset, length: choice.length } : {};
+  picture({ v: view.version, ...cutOut, left, top, columns, rows, width: THUMB_WIDTH })
     .then((address) => (image.src = address))
     .catch(() => {});
-  const label = element("span", "", say("choice", choice));
+  const label = element("span", "", choice ? say("choice", choice) : texts.now);
   if (index < 9) label.append(element("kbd", "", String(index + 1)));
   made.append(image, label);
   return made;
@@ -568,13 +627,14 @@ function listen() {
     $("start").value = place(selected.offset);
   };
 
-  $("paper").onclick = (event) => canPoint() && lookAt(rowUnder(event));
+  $("paper").onclick = (event) => canPoint() && lookAt(placeUnder(event));
   $("paper").onpointermove = (event) => {
     if (!canPoint()) return;
-    const row = rowUnder(event);
-    $("aim").hidden = false;
+    const { row } = placeUnder(event);
+    $("aim").hidden = inSquares();
     $("aim").style.top = (row / view.size[1]) * 100 + "%";
-    $("caption").textContent = say("caption_point", { row: rowText(row) });
+    const text = inSquares() ? texts.caption_spot : say("caption_point", { row: rowText(row) });
+    $("caption").textContent = text;
   };
   $("paper").onpointerleave = () => {
     $("aim").hidden = true;
@@ -613,14 +673,15 @@ function listen() {
       undo();
     } else if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
-    } else if (/^[1-9]$/.test(event.key) && choosing) {
+    } else if (/^[0-9]$/.test(event.key) && choosing) {
       select(Number(event.key) - 1);
       draw();
     } else if (event.key.startsWith("Arrow") && onChoice && choosing) {
       event.preventDefault();
       const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
       const count = more ? view.choices.length : Math.min(FIRST_CHOICES, view.choices.length);
-      select((picked + step + count) % count);
+      const first = inSquares() ? NOW : 0;
+      select(first + ((picked - first + step + count - first) % (count - first)));
       draw();
     } else if (event.key === "Enter" && (onChoice || !(event.target instanceof HTMLButtonElement))) {
       event.preventDefault();

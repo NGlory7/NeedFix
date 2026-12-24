@@ -99,7 +99,7 @@ def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
     @app.get("/api/start")
     def start() -> Response:
         length = len(session.data)
-        return jsonify(name=name, kind="PNG", length=length, texts=messages.UI_TEXTS)
+        return jsonify(name=name, kind=session.kind, length=length, texts=messages.UI_TEXTS)
 
     @app.get("/api/view")
     def current() -> Response:
@@ -121,9 +121,10 @@ def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
         extra = None
         if "offset" in args or "length" in args:
             extra = number(args, "offset"), number(args, "length")
-        rows = number(args, "rows") if "rows" in args else None
+        rows, columns = (number(args, k) if k in args else None for k in ("rows", "columns"))
         width = max(1, number(args, "width", 1600))
-        content = session.picture(extra, number(args, "top", 0), rows, width)
+        top, left = number(args, "top", 0), number(args, "left", 0)
+        content = session.picture(extra, top, rows, width, left, columns)
         return Response(content, mimetype="image/png")
 
     @app.post("/api/cut")
@@ -135,7 +136,8 @@ def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
     @app.post("/api/look")
     def look() -> Response:
         given = body()
-        session.look_at(number(given, "version"), number(given, "row"))
+        column = number(given, "column") if "column" in given else None
+        session.look_at(number(given, "version"), number(given, "row"), column)
         return view()
 
     @app.post("/api/put-back")

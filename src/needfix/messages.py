@@ -100,6 +100,11 @@ UI_TEXTS = {
     "left_none": "Fazla bayt sayısı henüz bilinmiyor",
     "left": "{total} fazla bayttan {gone} tanesi silindi",
     "left_all": "{total} fazla baytın hepsi silindi",
+    "units_unknown": "Blok sayısı henüz bilinmiyor",
+    "units_over": "Resim {count} blok fazla",
+    "units_missing": "Resim {count} blok eksik",
+    "units_right": "Blok sayısı tutuyor",
+    "units_unreadable": "Resimde okunamayan bloklar var",
     "undo": "Geri al",
     "save": "Kaydet",
     "save_as_is": "Bu hâliyle kaydet",
@@ -111,24 +116,34 @@ UI_TEXTS = {
     "proven_label": "✓ {length}",
     "cut_title": "{length} bayt silindi, {place}",
     "broken_title": "Resmin bozulmaya başladığı satır",
+    "broken_spot": "Resmin bozulmaya başladığı nokta",
     "row": "{row}. satır",
+    "spot": "{row}. satır, {column}. sütun",
     "caption_now": "Şimdiye kadarki silmelerle resim böyle görünüyor.",
     "caption_trial": "Önizleme: {length} bayt silinirse resim böyle görünür.",
     "caption_cut": "{length} bayt silinmişti. Aşağıda gösteriliyor.",
     "caption_done": "Resmin tamamı açılıyor.",
     "caption_point": "{row}. satırdan aramak için tıkla.",
+    "caption_spot": "Bozulma burada başlıyorsa tıkla.",
     "no_picture": "Bu dosyadan henüz resim çıkmıyor.",
     # while the engine works
     "working_first": "NeedFix dosyayı kendi başına onarmayı deniyor",
     "working": "NeedFix kalan yerleri arıyor",
     "working_row": "NeedFix {row}. satırın çevresini arıyor",
+    "working_spot": "NeedFix işaretli noktanın çevresini arıyor",
     # a question
     "ask": "Hangisi düzgün devam ediyor?",
     "ask_about": "Resim {row}. satırda bozuluyor. Her kare, NeedFix'in bulduğu bir silmenin "
     "sonucunu o satırın çevresinde gösterir.",
+    "ask_about_spot": "Resim işaretli noktada kayıyor ya da rengi değişiyor. Her kare, NeedFix'in "
+    "bulduğu bir silmeden sonra orayı büyüterek gösterir.",
     "ask_elsewhere": "Bozulma başka yerdeyse resimde başladığı satıra tıkla.",
+    "ask_elsewhere_spot": "Bozulma başka yerde başlıyorsa resimde tam başladığı noktaya tıkla.",
     "ask_unsure": "Adayların hiçbiri belirgin değil. Bir önceki silme yanlış olabilir, onu geri "
     "al. Ya da resmin gerçekten bozulmaya başladığı satıra tıkla.",
+    "ask_unsure_spot": "Adayların hiçbiri belirgin değil. Bozulmanın tam başladığı noktaya tıkla. "
+    "Yakında yanlış bir silme varsa onu geri koymak da işe yarayabilir.",
+    "now": "Şimdiki hâli",
     "choice": "{length} bayt sil",
     "choice_title": "{number}. aday: {length} bayt sil, {place}",
     "more": "{count} aday daha göster",
@@ -136,6 +151,7 @@ UI_TEXTS = {
     "delete_none": "Sil",
     "none_fits": "Hiçbiri, kendim seçeceğim",
     "keys": "Klavyeyle: 1-9 seçer, Enter siler, Ctrl+Z geri alır.",
+    "keys_spot": "Klavyeyle: 1-9 seçer, 0 şimdiki hâlini gösterir, Enter siler, Ctrl+Z geri alır.",
     # choosing by hand
     "own": "Silinecek baytları kendin seç",
     "own_about": "Aşağıdaki baytların üzerinde sürükle, sonra başlangıcı ve uzunluğu tek tek "
@@ -148,15 +164,27 @@ UI_TEXTS = {
     "stuck": "NeedFix buradan sonra ilerleyemedi",
     "stuck_about": "Resim hâlâ bozuk. Son silme yanlış olabilir, ya da bozulma başka bir yerde "
     "başlıyordur.",
+    "stuck_about_spot": "Bu noktanın çevresinde işe yarayan bir silme bulunamadı. Bozulmanın tam "
+    "başladığı noktaya tıkla. Yakında yanlış bir silme varsa soldaki işaretinden geri koy.",
     "undo_last": "Son silmeyi geri al",
     "go_on": "Kendim devam edeceğim",
     "hopeless": "Bu dosyada elle silinebilecek bir yer yok",
     "hopeless_about": "Fazla bayt kalmamış, baytların üzerine yazılmış ya da başlık okunamıyor. "
     "Açılan kısmı kaydedebilirsin.",
+    # everything fits, but nothing proves it
+    "check": "Resimde hâlâ bozuk bir yer var mı?",
+    "check_about": "Blok sayısı tutuyor, ama JPEG'de bunu kanıtlayan bir sağlama toplamı yok. "
+    "Kayma ya da renk değişimi görüyorsan başladığı noktaya tıkla.",
+    "check_doubt": "NeedFix'in emin olamadığı bir yer resimde işaretli. Resmin kendisi de öyle "
+    "olabilir. Sana da bozuk görünüyorsa oraya tıkla.",
+    "check_save": "Yok, kaydet",
+    "check_point": "Klavyeyle: soldaki soru işaretini ok tuşlarıyla taşı, Enter orayı arar.",
     # the end
     "opens": "Resmin tamamı açılıyor",
     "opens_about": "Ama dosyanın tamamı kanıtlanamadı: resmin dışındaki bir parça onarılamadı ya "
     "da atlandı. Hangisi olduğunu needfix repair yazar.",
+    "opens_unchecked": "Bu tür bir JPEG'in resim verisi denetlenemiyor, yalnızca başlığına "
+    "bakıldı.",
     "done": "Doğrulandı",
     "done_about": "Resim baştan sona açılıyor ve {total} sağlama toplamının {passed} tanesi de "
     "tutuyor.",
@@ -169,6 +197,7 @@ UI_TEXTS = {
     # saving
     "saved": "Kaydedildi: {path}",
     "saved_partial": "Kaydedildi, ama resim doğrulanmadı: {path}",
+    "saved_check": "Kaydedildi: {path}",
     "overwrite": "Üzerine yaz",
     "cancel": "Vazgeç",
     # the bytes

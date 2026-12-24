@@ -1,4 +1,5 @@
 import _thread
+import io
 import json
 import multiprocessing
 import re
@@ -9,7 +10,8 @@ import urllib.request
 from importlib import resources
 
 import pytest
-from images import photo, png, png_of_kind
+from images import jpeg_photo, photo, png, png_of_kind
+from PIL import Image
 
 from needfix import messages
 from needfix.cli import main
@@ -40,9 +42,9 @@ def damaged(original, offsets=(2000, 2500, 3000, 3500, 4000)):
 class Screen:
     """What a browser would do."""
 
-    def __init__(self, data, tmp_path, budget=0.1):
+    def __init__(self, data, tmp_path, budget=0.1, file_type=FileType.PNG):
         self.output = tmp_path / "a.fixed.png"
-        self.session = open_session(FileType.PNG, data, budget, 1)
+        self.session = open_session(file_type, data, budget, 1)
         self.session.start()
 
         def save(content, force):
@@ -74,6 +76,73 @@ def screen(tmp_path):
     screen.data, screen.junk = data, junk
     yield screen
     screen.session.close()
+
+
+JUNK = 9000, b"\x91\x02\x5b\x77\x31\xa8\x4c\x10\x66"
+
+
+@pytest.fixture
+def jpeg_screen(tmp_path):
+    original = jpeg_photo(480, 360)
+    place, junk = JUNK
+    screen = Screen(original[:place] + junk + original[place:], tmp_path, 0.05, FileType.JPEG)
+    screen.original, screen.data = original, original[:place] + junk + original[place:]
+    yield screen
+    screen.session.close()
+
+
+def test_a_whole_jpeg_repair(jpeg_screen):
+    screen = jpeg_screen
+    start = screen.get("/api/start").get_json()
+    assert start["kind"] == "JPEG" and start["length"] == len(screen.data)
+    view = screen.view()
+    assert view["units_over"] != 0 and view["can_guess"] and view["unit"] == [8, 8]
+    place, junk = JUNK
+    row, column = 200, 100
+    answer = screen.post("/api/look", version=view["version"], row=row, column=column)
+    assert answer.status_code == 200
+    view = screen.view()
+    assert view["broken_row"] == 200 and view["broken_column"] == 96
+    body = {"offset": place, "length": len(junk)}
+    assert screen.post("/api/cut", version=view["version"], **body).status_code == 200
+    view = screen.view()
+    assert view["phase"] == "check" and view["units_over"] == 0
+    assert [(cut["offset"], cut["length"], cut["by"]) for cut in view["cuts"]] == [
+        (place, len(junk), "person")
+    ]
+    saved = screen.post("/api/save", force=False).get_json()
+    assert saved["outcome"] == "opens" and screen.output.read_bytes() == screen.original
+
+
+def test_look_needs_a_valid_place(jpeg_screen):
+    version = jpeg_screen.view()["version"]
+    for place in ({"column": -1}, {"column": "4"}, {"column": 480}, {"column": 1.5}):
+        answer = jpeg_screen.post("/api/look", version=version, row=5, **place)
+        assert answer.status_code == 400
+    assert jpeg_screen.post("/api/look", version=version, row=360).status_code == 400
+    assert jpeg_screen.post("/api/look", version=version, row=5).status_code == 200
+
+
+def test_part_of_the_picture(jpeg_screen):
+    jpeg_screen.view()
+    place, junk = JUNK
+    query = f"offset={place}&length={len(junk)}&left=40&top=80&columns=160&rows=64&width=480"
+    answer = jpeg_screen.get("/api/picture?" + query)
+    picture = Image.open(io.BytesIO(answer.data)).convert("RGB")
+    right = Image.open(io.BytesIO(jpeg_screen.original)).convert("RGB")
+    assert picture.tobytes() == right.crop((40, 80, 200, 144)).tobytes()
+    assert jpeg_screen.get("/api/picture?left=x").status_code == 400
+
+
+def test_ui_opens_a_jpeg_file(tmp_path, monkeypatch):
+    source = tmp_path / "a.bin"
+    source.write_bytes(jpeg_photo(64, 48))
+    calls = []
+    monkeypatch.setattr("needfix.ui.app.serve", lambda *args: calls.append(args))
+    assert main(["ui", str(source), "--no-browser"]) == 0
+    session, save, name, open_browser = calls[0]
+    assert session.kind == "JPEG" and name == "a.bin" and not open_browser
+    assert save(b"new", False) == (tmp_path / "a.fixed.jpg").resolve()
 
 
 def test_requests_without_the_token_are_refused(screen):
