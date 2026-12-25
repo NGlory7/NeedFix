@@ -169,20 +169,20 @@ Known limits:
   look at the repaired picture.
 - Deletions may be a byte or two off where junk and picture look alike. This is hardly ever
   visible, but the file is then not the same byte for byte.
-- Junk among the colours of a GIF is hard to place, so some colours may stay wrong.
+- Junk among the colours of a GIF is hard to place, so some colours may stay wrong. On the
+  repair screen, click at a wrong colour to see others.
 - In drawings and screenshots saved as BMP, a few bytes of junk in a plain area leave hardly any
   trace. About a third of such pieces are not found or put at a wrong place.
 - Pieces longer than 64 bytes are only found if there is no other junk in the picture of a BMP,
   and not at all in a GIF.
 - Compressed BMP files, those with the 12-byte header of OS/2, and GIF files whose blocks have
   different lengths get only their header repaired, or nothing at all.
-- The repair screen does not know these two types yet.
 
 ### The repair screen
 
-`needfix ui FILE` opens the repair of a PNG or JPEG file in the browser. NeedFix first tries
-alone, for up to 20 seconds (`--budget`). For every piece of junk that is left it shows where
-the picture breaks, offers a few deletions together with their results, and asks:
+`needfix ui FILE` opens the repair of a file in the browser. NeedFix first tries alone, for up
+to 20 seconds (`--budget`). For every piece of junk that is left it shows where the picture
+breaks, offers a few deletions together with their results, and asks:
 
 - Choose the one where the picture goes on properly.
 - If the picture breaks somewhere else, click there, and NeedFix searches around that place.
@@ -201,11 +201,16 @@ whether anything still looks wrong, because only you can see that.
 
 ![A JPEG file on the screen: the marked spot, and the choices next to the picture as it is](docs/images/ekran-jpeg.jpg)
 
+In a GIF or BMP file the number of bytes too many is known, and NeedFix finds a place for each of
+them. So the picture is whole, but a part of it may be shifted, or its colours may be wrong.
+Click there. Every choice is a whole solution that spreads the deletions differently. The
+pictures of an animation are shown one at a time, with buttons below to go through them.
+
 Everything can be done with the keyboard.
 
 The screen runs on your computer only: it sends nothing to the internet, loads nothing from
 elsewhere, and does not answer without the secret key in its address. The input file stays
-as it is; the result is written to `<name>.fixed.png` or `<name>.fixed.jpg` when you save it.
+as it is; the result is written to `<name>.fixed.png` (or `.jpg`, `.gif`, `.bmp`) when you save it.
 Ctrl+C in the terminal closes the screen.
 
 `needfix scan FILE` shows which parts of a file are damaged and, where the file reveals it, how

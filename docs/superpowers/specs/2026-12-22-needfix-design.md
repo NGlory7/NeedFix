@@ -199,6 +199,14 @@ JPEG'de ekran şöyle değişir (2026-12-24'te planla birlikte onaylandı):
 - İlk denemesinden sonra motor kendiliğinden silmez, çünkü yanlış silmeyi yakalayacak bir sağlama toplamı yok.
 - Blok sayısı tutunca ekran "Resimde hâlâ bozuk bir yer var mı?" diye sorar; son sözü kullanıcı söyler.
 
+GIF ve BMP'de ekran şöyle değişir (2026-12-25'te kullanıcının "en uygun bulduğunu seç" yetkisiyle kararlaştırıldı):
+
+- Fazla baytların toplamı bilindiği için adaylar tek bir silme değil, bütün bir çözümdür. Kullanıcı bozuk yeri gösterir; orayı başka türlü kaydıran çözümler yan yana gelir.
+- Seçilen çözümün gösterilen yere kadarki kısmı kesinleşir, arkası yeniden aranır.
+- GIF'in renk tablosuna çöp girmişse, gösterilen pikselin rengini değiştiren tablolar da aday olur. Gerçek GIF'lerde otomatik onarımın yanlışlarının çoğu buydu.
+- Otomatik arama bir blokta tıkanırsa soruyu kendisi sorar.
+- Animasyonun kareleri tek tek gösterilir; önce ilk bozuk kare açılır.
+
 Uygulama sırasında öğrenilenler:
 
 - JPEG'de çöpler birbirinden bağımsız çözülür, bu yüzden ekran PNG'dekinden daha etkilidir. Aynı satırda birkaç çöp varsa doğru silmeyi yalnızca noktanın hemen arkasındaki 16 bloğa bakan ayrı bir arama bulur.

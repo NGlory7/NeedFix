@@ -162,20 +162,20 @@ Bilinen sınırlar:
   de bak.
 - Çöp ile resmin birbirine benzediği yerde silme bir iki bayt kayabilir. Bu neredeyse hiç
   görünmez, ama dosya o zaman bayt bayt aynı olmaz.
-- GIF'in renklerinin arasına giren çöpün yeri zor bulunur, birkaç renk yanlış kalabilir.
+- GIF'in renklerinin arasına giren çöpün yeri zor bulunur, birkaç renk yanlış kalabilir. Onarım
+  ekranında yanlış bir renge tıklarsan başka renkler önerilir.
 - BMP olarak kaydedilmiş çizim ve ekran görüntülerinde, düz renkli bir yere giren birkaç bayt
   çöp neredeyse hiç iz bırakmaz. Böyle çöplerin yaklaşık üçte biri bulunamaz ya da yanlış yere
   konur.
 - 64 bayttan uzun çöp BMP'de ancak resimde başka çöp yoksa, GIF'te ise hiç bulunamaz.
 - Sıkıştırılmış BMP'lerde, OS/2'nin 12 baytlık başlığını taşıyanlarda ve blokları farklı
   uzunlukta olan GIF'lerde yalnızca başlık onarılır ya da hiçbir şey yapılamaz.
-- Onarım ekranı bu iki türü henüz tanımıyor.
 
 ### Onarım ekranı
 
-`needfix ui DOSYA`, bir PNG veya JPEG dosyasının onarımını tarayıcıda açar. NeedFix önce kendi
-başına dener (en fazla 20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu
-yeri gösterir, sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
+`needfix ui DOSYA`, bir dosyanın onarımını tarayıcıda açar. NeedFix önce kendi başına dener (en
+fazla 20 saniye, `--budget` ile değişir). Kalan her çöp için resmin bozulduğu yeri gösterir,
+sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
 
 - Resmin düzgün devam ettiği kareyi seç ve sil.
 - Bozulma aslında başka yerde başlıyorsa resimde oraya tıkla, NeedFix orayı arar.
@@ -194,12 +194,17 @@ görebilirsin.
 
 ![Ekranda bir JPEG: işaretli nokta ve resmin şimdiki hâlinin yanında adaylar](docs/images/ekran-jpeg.jpg)
 
+GIF ve BMP'de kaç baytın fazla olduğu bellidir ve NeedFix hepsine bir yer bulur. Bu yüzden resim
+bütündür, ama bir bölümü kaymış ya da renkleri yanlış olabilir. Öyle bir yer görürsen oraya
+tıkla. Her aday, silmelerin başka türlü paylaştırıldığı bütün bir çözümdür. Animasyonların
+kareleri tek tek gösterilir; aralarında alttaki düğmelerle gezilir.
+
 Her iş klavyeyle de yapılabilir.
 
 Ekran yalnızca senin bilgisayarında çalışır: hiçbir şeyi internete göndermez, dışarıdan bir
 şey yüklemez ve adresindeki gizli anahtar olmadan yanıt vermez. Özgün dosya değişmez; sonuç
-sen kaydedince `<ad>.fixed.png` ya da `<ad>.fixed.jpg` olarak yazılır. Kapatmak için komut
-penceresinde Ctrl+C'ye bas.
+sen kaydedince `<ad>.fixed.png` (ya da `.jpg`, `.gif`, `.bmp`) olarak yazılır. Kapatmak için
+komut penceresinde Ctrl+C'ye bas.
 
 `needfix scan DOSYA`, bir dosyanın hangi parçalarının bozuk olduğunu ve dosyadan anlaşılıyorsa
 kaç fazla bayt içerdiklerini gösterir:
