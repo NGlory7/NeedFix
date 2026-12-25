@@ -127,7 +127,7 @@ Kullanım ve dosya hataları 2 döndürür. JPEG, GIF ve BMP genel bir sağlama 
 
 Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der. Dosya bilinen başka bir türse (ZIP, PDF, düz metin...) onu söyler. Kullanıcı `--type` ile türü zorlayabilir.
 
-Başı kalmamış dosyada "bozulmadan önce neydi" sorusuna, sondaki ve içerideki izlerden bir tahmin verilir (PNG'nin bitiş parçası, JPEG'in tabloları; GIF'te eşit uzunluklu bloklar ve doğru bitiş tanımaya yeter). Tahmin tanıma sayılmaz: `identify` yine 3 döndürür, `repair` dener ama yalnızca açılan sonucu yazar (kullanıcının 2026-12-25'teki isteğiyle eklendi; resim olmayan 3.251 dosyada yanlış alarm yok).
+Başı kalmamış dosyada "bozulmadan önce neydi" sorusuna, sondaki ve içerideki izlerden bir tahmin verilir (PNG'nin bitiş parçası, JPEG'in resim verisinin hemen önündeki tabloları; GIF'te eşit uzunluklu bloklar ve doğru bitiş tanımaya yeter). Tahmin tanıma sayılmaz: `identify` yine 3 döndürür, `repair` dener ama yalnızca açılan sonucu yazar (kullanıcının 2026-12-25'teki isteğiyle eklendi; resim olmayan 3.251 dosyada yanlış alarm yok).
 
 ### PNG
 
@@ -293,6 +293,8 @@ Girdi güvenilmeyen dosyadır.
 
 **Faz 9 sonunda:** Bağımsız incelemenin bulduğu 7 önemli hatanın hepsi (en ağırı: `--report --force` bir girdiyi ezebiliyordu) ve küçüklerin çoğu sürümden önce testiyle düzeltildi. 150.000 rastgele çöp parçasının 30'u yanlışlıkla düz metin sanıldı.
 
+**Faz 10 sonunda:** Başından 20 bayt kesilmiş 400 JPEG'in 385'i, 400 PNG'nin hepsi tanındı; resim olmayan 3.251 dosyanın hiçbiri resim sanılmadı. JPEG'in ilk dört baytı büyük sıkıştırılmış verilerde rastgele çıktığı için, dosyanın içinde bütün bir JPEG olduğu ancak ilk parçasını başka bir parça izliyorsa kabul edilir.
+
 ## 12. Fazlar
 
 Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketlenir ve GitHub'a gönderilir.
@@ -311,6 +313,7 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 6a | GIF ve BMP'nin otomatik onarımı | v0.10.0 |
 | 6b | GIF ve BMP için onarım ekranı | v0.11.0 |
 | 9 | Kolay kullanım (kullanıcının 25 Aralık'taki isteğiyle eklendi) | v0.12.0 |
+| 10 | Başı kaybolmuş dosyanın türü, PNG'de kendini tekrar eden çöp | v0.13.0 |
 | 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler

@@ -34,6 +34,7 @@ header and junk inside. Where there is too much junk, it asks you which deletion
 | 0.10 | GIF and BMP repair |
 | 0.11 | The repair screen for GIF and BMP files |
 | 0.12 | Whole folders, hidden data, and a page to drop a file on |
+| 0.13 | What a file without its beginning was; PNG junk that repeats itself |
 
 ## Install
 

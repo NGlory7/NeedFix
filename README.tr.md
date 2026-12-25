@@ -34,6 +34,7 @@ ve BMP dosyalarını onarır. Çöp çoksa hangi silmenin doğru olduğunu sana 
 | 0.10 | GIF ve BMP onarımı |
 | 0.11 | GIF ve BMP için onarım ekranı |
 | 0.12 | Klasör onarımı, gizlenmiş veri, dosya bırakılan başlangıç sayfası |
+| 0.13 | Başı kaybolmuş dosyanın eskiden ne olduğu; PNG'de kendini tekrar eden çöp |
 
 ## Kurulum
 
@@ -59,8 +60,8 @@ Kanıt : güçlü
 Önerilen ad : bozuk.png
 ```
 
-Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kalanında
-bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
+Araya giren 3 çöp bayt atlanınca imza tamdır; `İzler` satırı dosyanın geri
+kalanında bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
 
 Uzantı yoksa ya da başka bir türe aitse doğru uzantılı bir ad da önerilir.
