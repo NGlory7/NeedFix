@@ -277,7 +277,7 @@ def test_time_limit_is_kept():
     places = [rng.randrange(part.data, part.end) for _ in range(60)]
     begin = time.monotonic()
     result = repaired(with_junk(original, places, 7), 2)
-    assert time.monotonic() - begin < 12
+    assert time.monotonic() - begin < 5
     if result.outcome is not Outcome.OPENS:
         assert result.unsolved
 

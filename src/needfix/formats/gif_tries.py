@@ -37,6 +37,7 @@ def tries(lzw: Lzw, block: bytes, junk: int, *, pairs: bool) -> Iterator[Try]:
     """All ways to leave out the junk so that only possible codes remain."""
     front, parts = lzw.copy(), []
     some = False
+    unlikely: list[Try] = []
     for place in range(len(block) - junk + 1):
         if place:
             parts.append(front.feed(block[place - 1 : place]))
@@ -46,11 +47,18 @@ def tries(lzw: Lzw, block: bytes, junk: int, *, pairs: bool) -> Iterator[Try]:
                 continue  # the result is the same as for the place before
         behind = front.copy()
         pixels = behind.feed(block[place + junk :])
-        if not dead(behind):
+        if dead(behind):
+            continue
+        found = behind, ((place, junk),), b"".join(parts) + pixels
+        if lzw.regular and not behind.regular:
+            unlikely.append(found)
+        else:
             some = True
-            yield behind, ((place, junk),), b"".join(parts) + pixels
+            yield found
     if junk > 1 and (pairs or not some):
         yield from _pairs(lzw, block, junk)
+    if not some:
+        yield from unlikely
 
 
 def _pairs(lzw: Lzw, block: bytes, junk: int) -> Iterator[Try]:

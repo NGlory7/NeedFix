@@ -9,14 +9,8 @@ from needfix.formats.gif import Picture
 from needfix.formats.gif_grid import Cell
 from needfix.formats.gif_lzw import Lzw
 
-CALM = 0.5
-"""Added to what is usual, for otherwise nothing could differ in a plain area."""
-MOST_ROWS = 8
-_SCALED = bytes(min(255, 6 * value) for value in range(256))
-_CAPPED = bytes(min(value, 24) for value in range(256))
 _LIMITED = [min(value, 40) for value in range(256)]
 _PASSES = ((0, 8), (4, 8), (2, 4), (1, 2))
-_MOST_AREAS = 32
 
 
 def brightness(palette: bytes) -> bytes:
@@ -26,12 +20,19 @@ def brightness(palette: bytes) -> bytes:
     return bytes(bright[:256]).ljust(256, b"\0")
 
 
-def in_order(pixels: bytes, width: int, height: int, picture: Picture) -> bytes:
-    """The rows of a picture from the top to the bottom."""
+def stored_rows(picture: Picture) -> list[int]:
+    """The rows of the picture in the order in which the file holds them."""
+    if not picture.interlaced:
+        return [*range(picture.height)]
+    return [row for first, step in _PASSES for row in range(first, picture.height, step)]
+
+
+def in_order(pixels: bytes, picture: Picture) -> bytes:
+    """The pixels from the top to the bottom."""
     if not picture.interlaced:
         return pixels
-    order = [row for first, step in _PASSES for row in range(first, height, step)]
-    places = sorted(range(height), key=order.__getitem__)
+    order, width = stored_rows(picture), picture.width
+    places = sorted(range(picture.height), key=order.__getitem__)
     return b"".join(pixels[place * width : (place + 1) * width] for place in places)
 
 
@@ -55,8 +56,11 @@ def line(data: bytes) -> Image.Image:
 
 def roughness(light: bytes, picture: Picture) -> float:
     """How much the pixels of a picture differ from those next to them."""
-    width, height = picture.width, picture.height
-    pixels = in_order(light.ljust(picture.pixels, b"\0"), width, height, picture)
+    return _steps(in_order(light.ljust(picture.pixels, b"\0"), picture), picture.width)
+
+
+def _steps(pixels: bytes, width: int) -> float:
+    height = len(pixels) // width
     image = Image.frombytes("L", (width, height), pixels)
     whole = 0.0
     for x, y in ((1, 0), (0, 1)):
@@ -68,47 +72,16 @@ def roughness(light: bytes, picture: Picture) -> float:
     return whole
 
 
-class Scale:
-    """What differences between the rows are usual in each part of a row."""
-
-    def __init__(self, pixels: bytes, width: int) -> None:
-        rows = min(len(pixels) // width, MOST_ROWS + 1)
-        areas = max(1, min(_MOST_AREAS, width // 8))
-        usual: Sequence[float] = [0.0] * areas
-        if rows > 1:
-            part = pixels[-rows * width :]
-            size = (width, rows - 1)
-            above = Image.frombytes("L", size, part[:-width])
-            below = Image.frombytes("L", size, part[width:])
-            small = ImageChops.difference(above, below).convert("F")
-            small = small.resize((areas, 1), Image.Resampling.BOX)
-            usual = memoryview(small.tobytes()).cast("f")
-        self._row = b"".join(
-            bytes((min(255, round(255 * CALM / (value + CALM))),))
-            * (width * (number + 1) // areas - width * number // areas)
-            for number, value in enumerate(usual)
-        )
-        self._width = width
-        self.known = rows > 1
-        self.usual = 0.0
-        if rows > 1:
-            # The first pixel of a picture is at the left, wherever this part begins.
-            begin = len(pixels) - (rows - 1) * width
-            self.usual = self.cost(pixels[begin:], pixels[:begin], 0) / (len(pixels) - begin)
-
-    def cost(self, pixels: bytes, tail: bytes, column: int) -> float:
-        """How badly the pixels fit to the ones above. The first of them is in this column."""
-        width = self._width
-        above = (tail[-width:] + pixels)[: len(pixels)]
-        if len(tail) < width:  # nothing is above the first row
-            missing = width - len(tail)
-            pixels, above = pixels[missing:], (tail + pixels)[: max(0, len(pixels) - missing)]
-            column += missing
-        if not pixels:
-            return 0.0
-        differences = ImageChops.difference(line(pixels), line(above))
-        scaled = line(differences.tobytes().translate(_SCALED))
-        column %= width
-        weights = self._row[column:] + self._row * (len(pixels) // width + 1)
-        weighted = ImageChops.multiply(scaled, line(weights[: len(pixels)])).tobytes()
-        return sum(weighted.translate(_CAPPED)) - self.usual * len(pixels)
+def roughness_of_rows(light: bytes, picture: Picture, first: int, last: int, most: int) -> float:
+    """The same for some of the rows, in the order in which the file holds them. No more than
+    so many pixels behind the first of them are looked at."""
+    width = picture.width
+    last = min(last, first + max(8, most // width))
+    if last <= first:
+        return 0.0
+    if not picture.interlaced:
+        return _steps(light[first * width : last * width], width)
+    # The rows between those of this pass came earlier, and they are next to them.
+    order = stored_rows(picture)[:last]
+    places = sorted(range(last), key=order.__getitem__)
+    return _steps(b"".join(light[place * width : (place + 1) * width] for place in places), width)

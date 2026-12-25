@@ -10,7 +10,7 @@ from needfix.formats.gif import blocks
 from needfix.formats.gif_colours import junk_place
 from needfix.formats.gif_grid import Endings, grids
 from needfix.formats.gif_lzw import Lzw
-from needfix.formats.gif_places import EFFORTS, search
+from needfix.formats.gif_places import search
 from needfix.formats.gif_spans import settled
 from needfix.formats.gif_tries import tries
 from needfix.formats.gif_view import brightness, decoded, in_order, roughness
@@ -150,10 +150,4 @@ def test_rows_of_interlaced_pictures():
     [part] = [b.picture for b in blocks(gif(Frame(picture(20, 21), interlaced=True))) if b.picture]
     stored = [*range(0, 21, 8), *range(4, 21, 8), *range(2, 21, 4), *range(1, 21, 2)]
     pixels = b"".join(bytes([row]) * 20 for row in stored)
-    assert in_order(pixels, 20, 21, part) == b"".join(bytes([row]) * 20 for row in range(21))
-
-
-def test_more_effort_never_gives_up_earlier():
-    first, *_, last = EFFORTS
-    assert not first.pairs and last.pairs
-    assert last.places >= first.places and last.paths >= first.paths
+    assert in_order(pixels, part) == b"".join(bytes([row]) * 20 for row in range(21))

@@ -4,6 +4,7 @@ The pixels of a picture come in blocks with their length in front, and a length 
 them. So junk in a block is not only wrong itself: the next length is read at a wrong place.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from needfix.formats.base import MAX_PIXELS, Region, Structure
@@ -18,6 +19,7 @@ CONTROL = b"\x21\xf9\x04"
 CONTROL_SIZE = 8
 DESCRIPTOR = 10
 """The length of what is said about a picture in front of its colours."""
+_PIECE = 16_384
 MOST_REST = 1
 """Some programs write a byte more behind the end of the pixels."""
 
@@ -56,12 +58,15 @@ def palette_size(flags: int) -> int:
     return 3 << (flags & 7) + 1 if flags & 0x80 else 0
 
 
-def chain_end(data: bytes, offset: int) -> int | None:
-    """Where the blocks that begin here end, or None if the file ends before."""
-    while offset < len(data):
+def chain_end(data: bytes, offset: int, most: int | None = None) -> int | None:
+    """Where the blocks that begin here end, or None if the file ends before or if there are
+    more of them than that."""
+    count = 0
+    while offset < len(data) and count != most:
         if not data[offset]:
             return offset + 1
         offset += data[offset] + 1
+        count += 1
     return None
 
 
@@ -97,17 +102,27 @@ def read_picture(data: bytes, offset: int, palette: bytes) -> Picture | None:
     )
 
 
-def is_complete(data: bytes, picture: Picture) -> bool:
-    """Whether the data of the picture gives all its pixels and nothing else."""
+def is_complete(
+    data: bytes, picture: Picture, still_time: Callable[[], None] = lambda: None
+) -> bool:
+    """Whether the data of the picture gives all its pixels and nothing else.
+
+    `still_time` is called now and then. It ends the work with an exception."""
     if picture.end is None or picture.pixels > MAX_PIXELS:
         return False
     lzw = Lzw(picture.code_size, picture.pixels)
-    lzw.feed(content(data, picture))
+    whole = content(data, picture)
+    for start in range(0, len(whole), _PIECE):
+        still_time()
+        lzw.feed(whole[start : start + _PIECE])
+        if lzw.broken:
+            return False
     return lzw.complete and lzw.ended and lzw.rest <= MOST_REST
 
 
-def blocks(data: bytes) -> list[Block]:
-    """Split a file into its parts up to the first one that cannot be read."""
+def blocks(data: bytes, complete: Callable[[bytes, Picture], bool] = is_complete) -> list[Block]:
+    """Split a file into its parts up to the first one that cannot be read. `complete` tells
+    whether a picture is healthy."""
     if len(data) < SCREEN:
         return [Block("header", 0, len(data), False)]
     found = [Block("header", 0, SCREEN, data.startswith(SIGNATURES))]
@@ -130,7 +145,7 @@ def blocks(data: bytes) -> list[Block]:
                 block = Block("control" if control else "extension", offset, end - offset)
         elif picture := read_picture(data, offset, palette):
             end = len(data) if picture.end is None else picture.end
-            block = Block("picture", offset, end - offset, is_complete(data, picture), picture)
+            block = Block("picture", offset, end - offset, complete(data, picture), picture)
         if block is None:
             found.append(Block("unknown", offset, len(data) - offset, False))
             return found

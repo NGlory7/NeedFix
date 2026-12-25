@@ -19,6 +19,7 @@ class Lzw:
         "_codes",
         "_count",
         "_most",
+        "_odd",
         "_period",
         "_previous",
         "_width",
@@ -44,6 +45,7 @@ class Lzw:
         """Whether an impossible code was read, or too many pixels came out."""
         self.rest = 0
         """The number of bytes behind the end."""
+        self._odd = False  # whether a dictionary was shorter or longer than the one before
 
     def _reset(self) -> None:
         # The codes for a new beginning and for the end have no pixels.
@@ -61,6 +63,7 @@ class Lzw:
         other._codes, other._period = self._codes, self._period
         other.pixels, other.rest = self.pixels, self.rest
         other.ended, other.broken = self.ended, self.broken
+        other._odd = self._odd
         return other
 
     def goes_on_like(self, other: Self) -> bool:
@@ -111,6 +114,12 @@ class Lzw:
         return begins, right
 
     @property
+    def regular(self) -> bool:
+        """Whether all dictionaries have the same length so far. Nearly all programs begin a new
+        one as soon as it is full."""
+        return not self._odd and (not self._period or self._codes <= self._period)
+
+    @property
     def complete(self) -> bool:
         """Whether all pixels of the picture are there and nothing was wrong."""
         return self.pixels == self._most and not self.broken
@@ -139,6 +148,7 @@ class Lzw:
                 count -= width
                 known = len(words)
                 if code == clear:
+                    self._odd |= self._period > 0 and codes not in (0, self._period)
                     self._period = codes or self._period
                     self._reset()
                     words, width, previous, codes = self._words, self._width, b"", 0

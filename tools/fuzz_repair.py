@@ -31,7 +31,7 @@ from needfix.identify import FileType
 MODES = ("L", "RGB", "RGBA", "LA", "P", "1")
 JPEG_MODES = ("L", "RGB", "RGB", "RGB", "CMYK")
 BMP_MODES = ("1", "L", "P", "RGB", "RGB", "RGBA")
-_LATE = 8.0  # seconds more than the budget; the computer may be busy
+_LATE = 3.0  # seconds more than the budget, of the processor and not of the clock
 NAMES = (b"IHDR", b"IDAT", b"IEND", b"tEXt", b"PLTE", b"gAMA", b"iTXt")
 
 
@@ -178,15 +178,16 @@ def one_case(file_type: FileType, seed: int, budget: float) -> tuple[str, str]:
     is_png = file_type is FileType.PNG
     original = MAKERS[file_type](rng)
     damaged, log = damage(original, rng)
-    begin = time.monotonic()
+    begin = time.process_time()  # does not depend on what else the computer does
     try:
-        result = repair(file_type, damaged, begin + budget)
+        result = repair(file_type, damaged, time.monotonic() + budget)
     except NeedFixError:
         return "refused", ""  # damage can make a picture far too large
     except Exception as error:  # any crash is what we are looking for
         return "crash", f"seed {seed}: {type(error).__name__}: {error}; {', '.join(log)}"
-    if time.monotonic() - begin > budget + _LATE:
-        return "LATE", f"seed {seed}: {time.monotonic() - begin:.0f} s; {', '.join(log)}"
+    seconds = time.process_time() - begin
+    if seconds > budget + _LATE:
+        return "LATE", f"seed {seed}: {seconds:.0f} s; {', '.join(log)}"
     if apply_edits(damaged, result.edits) != result.data:
         return "WRONG", f"seed {seed}: the edits do not lead to the result; {', '.join(log)}"
     if not is_png:

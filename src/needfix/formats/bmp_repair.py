@@ -9,7 +9,7 @@ import struct
 import time
 import warnings
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from itertools import accumulate
 
@@ -19,6 +19,7 @@ from needfix import messages
 from needfix.edits import Edit, Evidence, apply_edits, rewrite
 from needfix.errors import NeedFixError
 from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
+from needfix.formats.bitmap_puzzle import Document
 from needfix.formats.bmp import (
     FIRST_PART,
     HEADER_SIZES,
@@ -29,7 +30,9 @@ from needfix.formats.bmp import (
     read_info,
     read_shape,
 )
-from needfix.formats.bmp_rows import find_junk
+from needfix.formats.bmp_puzzle import BmpPuzzle
+from needfix.formats.bmp_rows import LONGEST_JUNK, find_junk
+from needfix.search import never
 
 _LONGEST_JUNK = 64
 _LAST_NUMBER = 36
@@ -75,40 +78,56 @@ def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
 
     One process is enough, so the number of jobs does not matter.
     """
+    return repair_with_puzzle(data, deadline, jobs)[0]
+
+
+def repair_with_puzzle(
+    data: bytes, deadline: float, jobs: int = 1, given_up: Callable[[], bool] = never
+) -> tuple[RepairResult, Document | None]:
+    """The repair, and what can still be decided differently in it, if anything."""
     now = time.monotonic()
     header = repair_header(data, now + max(0.0, deadline - now) / 4)
     info = header.info
     if info is None:
-        return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0)
+        return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0), None
     if info.width * info.height > MAX_PIXELS:
         raise NeedFixError(messages.too_many_pixels(info.width, info.height, MAX_PIXELS))
     edits, start = [*header.edits], header.start
     if not info.readable:
         repaired = apply_edits(data, edits)
         outcome = Outcome.OPENS if _opens(repaired) else Outcome.FAILED
-        return RepairResult(outcome, repaired, tuple(edits), (), 0, 0, checked=False)
+        return RepairResult(outcome, repaired, tuple(edits), (), 0, 0, checked=False), None
 
-    way = find_junk(data[start:], info, lambda: time.monotonic() > deadline)
+    way = find_junk(data[start:], info, lambda: time.monotonic() > deadline or given_up())
     edits += [
         Edit.delete(start + place, length, "junk", Evidence.PROBABLE)
         for place, length in way.deletions
     ]
     # Whatever the header knows of behind the picture belongs to the file.
     behind = way.trailing - info.extra
-    if behind > (0 if way.deletions else MOST_PADDING):
+    left = behind > (0 if way.deletions else MOST_PADDING)
+    if left:
         edits.append(Edit.delete(len(data) - behind, behind, "trailing", Evidence.PROBABLE))
+    # A lot of data behind a healthy picture was hidden there. A few bytes could just as well be
+    # junk that does not show.
+    sure = not left or (behind > LONGEST_JUNK and way.clear and not way.deletions)
     repaired = apply_edits(data, edits)
     missing = info.end > len(repaired)
     if not _opens(repaired):
         outcome = Outcome.FAILED
-    elif missing or not way.finished:
+    elif missing or not way.finished or not sure:
         outcome = Outcome.PARTIAL
     else:
         outcome = Outcome.OPENS
     unsolved: tuple[Region, ...] = ()
-    if missing or not way.finished:
+    if missing or not way.finished or not sure:
         unsolved = (Region("pixels", start, len(data) - start, False, None),)
-    return RepairResult(outcome, repaired, tuple(edits), unsolved, 0, 0, in_time=way.finished)
+    result = RepairResult(outcome, repaired, tuple(edits), unsolved, 0, 0, in_time=way.finished)
+    if missing:
+        return result, None
+    head = apply_edits(data[:start], header.edits)
+    cuts = tuple((edit.offset, edit.length) for edit in edits[len(header.edits) :])
+    return result, Document(data, header.edits, (BmpPuzzle(data, info, start, head),), (cuts,))
 
 
 def _opens(data: bytes) -> bool:
