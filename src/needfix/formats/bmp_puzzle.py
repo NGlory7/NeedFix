@@ -18,7 +18,8 @@ class BmpPuzzle:
     def __init__(self, data: bytes, info: Info, start: int, head: bytes) -> None:
         self._data, self._info, self._start = data, info, start
         self._head = head  # as it is after the repair
-        self._latest: tuple[Deletions, Rows, list[Piece]] | None = None
+        self._latest: tuple[Deletions, Rows] | None = None
+        """The rows without the fixed deletions, for the next question."""
 
     @property
     def size(self) -> tuple[int, int]:
@@ -45,7 +46,7 @@ class BmpPuzzle:
         spot: tuple[int, int],
         stopped: Stopped,
     ) -> list[Deletions]:
-        place = with_removed(self._place(*spot) + self._start, deletions)
+        place = self.offset_of(spot, deletions)
         rows, pieces = self._pieces(fixed, stopped)
         here = place_after(place, fixed) - self._start
         ways = rows.ways_at(here, self._allowed(pieces, fixed, banned))
@@ -68,26 +69,27 @@ class BmpPuzzle:
         return None
 
     def in_front(self, deletions: Deletions, spot: tuple[int, int]) -> Deletions:
-        place = with_removed(self._place(*spot) + self._start, deletions)
+        place = self.offset_of(spot, deletions)
         return tuple(cut for cut in deletions if cut[0] <= place)
+
+    def offset_of(self, spot: tuple[int, int], deletions: Deletions) -> int:
+        return with_removed(self._place(*spot) + self._start, deletions)
 
     @staticmethod
     def _gone(place: int, deletions: Deletions) -> int:
         return sum(length for offset, length in deletions if offset <= place)
 
     def _pieces(self, fixed: Deletions, stopped: Stopped) -> tuple[Rows, list[Piece]]:
-        """All pieces that may be junk besides the fixed ones."""
-        if self._latest is None or self._latest[0] != fixed:
-            rest = tuple((offset - self._start, length) for offset, length in fixed)
-            pixels = self._data[self._start :]
-            for offset, length in reversed(rest):
-                pixels = pixels[:offset] + pixels[offset + length :]
-            rows = Rows(pixels, self._info, stopped)
-            pieces, finished = rows.pieces(careful=False)
-            if not finished:
-                return rows, pieces
-            self._latest = fixed, rows, pieces
-        return self._latest[1], self._latest[2]
+        """All pieces that may be junk besides the fixed ones, as far as the time is enough."""
+        if self._latest and self._latest[0] == fixed:
+            rows = self._latest[1]
+            rows.stopped = stopped
+        else:
+            here = tuple((offset - self._start, length) for offset, length in fixed)
+            rows = Rows(remove(self._data[self._start :], here), self._info, stopped)
+            if rows.is_ready:
+                self._latest = fixed, rows
+        return rows, rows.pieces(careful=False)[0]
 
     def _allowed(self, pieces: list[Piece], fixed: Deletions, banned: Deletions) -> list[Piece]:
         return [

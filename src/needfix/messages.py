@@ -77,6 +77,14 @@ NO_OTHER_WAY = (
     "Burası için başka bir çözüm bulunamadı. Bozuk görünen başka bir yere tıkla ya da baytları "
     "kendin seç."
 )
+NOTHING_ELSE = (
+    "Bu baytlar geri konsa da yine aynıları silinmek zorunda, başka bir çözüm yok. Yanlış olan "
+    "başka bir silme olabilir."
+)
+NOT_YET = (
+    "Bu resim büyük ve arama bitmeden süre doldu. Bir daha tıkla ya da baytları kendin seç. "
+    "Daha uzun süre vermek için: needfix ui --budget SANİYE"
+)
 CANNOT_PUT_BACK = "Bu baytlar geri konamaz, bitmiş bir bölümde duruyorlar."
 NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
 NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
@@ -105,6 +113,7 @@ UI_TEXTS = {
     "left_none": "Fazla bayt sayısı henüz bilinmiyor",
     "left": "{total} fazla bayttan {gone} tanesi silindi",
     "left_all": "{total} fazla baytın hepsi silindi",
+    "left_too_many": "{total} fazla bayt var, ama {gone} bayt silindi",
     "units_unknown": "Blok sayısı henüz bilinmiyor",
     "units_over": "Resim {count} blok fazla",
     "units_missing": "Resim {count} blok eksik",
@@ -128,6 +137,11 @@ UI_TEXTS = {
     "page": "Kare {number} / {count}",
     "page_before": "Önceki kare",
     "page_behind": "Sonraki kare",
+    "marked": "Çöp bulunan kareler",
+    "marked_right": "{number}. kare, onarıldı",
+    "marked_wrong": "{number}. kare, hâlâ bozuk",
+    "check_others": "Bu karedeki fazla baytların hepsi silindi, ama {number}. kare hâlâ bozuk.",
+    "go_to_page": "{number}. kareye git",
     "caption_now": "Şimdiye kadarki silmelerle resim böyle görünüyor.",
     "caption_trial": "Önizleme: {length} bayt silinirse resim böyle görünür.",
     "caption_cut": "{length} bayt silinmişti. Aşağıda gösteriliyor.",
@@ -239,7 +253,7 @@ _BITMAP_TEXTS = {
     "ask": "Hangisinde resim düzgün?",
     "ask_about_spot": "Her kare, fazla baytların başka türlü paylaştırıldığı bir çözümü, "
     "işaretli yeri büyüterek gösterir. Kaymamış ve renkleri doğru olanı seç.",
-    "ask_elsewhere_spot": "Hiçbiri düzgün değilse resimde bozuk görünen başka bir yere tıkla.",
+    "ask_elsewhere_spot": "Resimde bozuk görünen başka bir yer varsa oraya tıkla.",
     "choice": "{number}. çözüm",
     "choice_title": "{number}. çözüm: {length} bayt, {place}",
     "more": "{count} çözüm daha göster",

@@ -8,6 +8,7 @@ does not depend on the other pieces. How many bytes there are too many is known.
 that gain most and together have as many bytes are the junk.
 """
 
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import accumulate
@@ -53,6 +54,8 @@ _ROWS_BEHIND = 4
 _SHARE = 0.3
 _MOST_WAYS = 40
 _MOST_CUTS = 2000
+_MOST_SECONDS_MORE = 1.0
+"""Pieces that were found just before the end of the time can still be put together."""
 _MOST_NEIGHBOURS = 12
 _MOST_IN_A_ROW = 3
 _MOST_BEHIND = 10.0
@@ -144,7 +147,8 @@ class Rows:
         self._stride, self._height, self._size = info.stride, info.height, info.size
         self._most = len(self._data) - info.size
         self._expected = surplus - info.extra
-        self._stopped = stopped
+        self.stopped = stopped
+        """Tells that nobody waits any more. Every question may bring its own."""
         self._share = 1.0
         self._parts = min(_PARTS, info.stride)
         self._rows = max(1, _BLOCK // info.stride)
@@ -153,13 +157,18 @@ class Rows:
         self._usual = self._weigh()
         """What a row usually costs."""
         self._piece = _PIECE + _PIECE_AND_MORE * self._usual
+        self.is_ready = not stopped()
+        """Whether all rows were weighed, so that this can be used again."""
+        self._found: list[Piece] = []
+        self._next = 0, 0
+        """Where the search for pieces goes on: the row, and the number of the length."""
 
     def _weigh(self) -> float:
         """Set the weight of every byte, and return what a row usually costs."""
         stride, parts = self._stride, self._parts
         weights, costs = [], [0.0]
         for first in range(1, self._height, self._rows):
-            if self._stopped():
+            if self.stopped():
                 break
             last = min(self._height, first + self._rows)
             begin, end = first * stride, last * stride
@@ -169,7 +178,7 @@ class Rows:
         whole = whole[:stride] + whole or b"\xff"
         self._weights = whole.ljust(len(self._data), whole[-1:])
         for first in range(1, self._height, self._rows):
-            if self._stopped():
+            if self.stopped():
                 break
             rows_of = self._sums(first, min(self._height, first + self._rows), 0)
             costs += [sum(rows_of[i : i + parts]) for i in range(0, len(rows_of), parts)]
@@ -218,7 +227,7 @@ class Rows:
     def find(self) -> Way:
         cuts, finished = self.pieces()
         way = self.best(cuts)
-        return replace(way, finished=finished and not self._stopped())
+        return replace(way, finished=finished and not self.stopped())
 
     def best(self, cuts: Sequence[Piece]) -> Way:
         """The pieces that are most likely the junk."""
@@ -265,23 +274,27 @@ class Rows:
 
     def pieces(self, *, careful: bool = True) -> tuple[list[Piece], bool]:
         """All pieces that may be junk, in the order of their places, and whether the time was
-        enough. Together with a person, less has to speak for a piece."""
+        enough. If not, the next call goes on where this one has ended. Together with a person,
+        less has to speak for a piece."""
         self._share = 1.0 if careful else _SHARE
         lengths = [*range(1, min(self._most, LONGEST_JUNK) + 1)]
         lengths += [n for n in [self._expected] if LONGEST_JUNK < n <= self._most]
-        found: list[Piece] = []
-        for first in range(0, self._height, self._rows):
+        begin, skipped = self._next
+        for first in range(begin, self._height, self._rows):
             last = min(self._height, first + self._rows)
             stays = [0.0, *accumulate(self._sums(first, last + 2 + self._most // self._stride, 0))]
-            for length in lengths:
-                if self._stopped():
-                    return self._best(found), False
-                found += self._cuts_of(length, first, last, stays)
-        return self._best(found), True
+            for number in range(skipped, len(lengths)):
+                self._found += self._cuts_of(lengths[number], first, last, stays)
+                self._next = first, number + 1
+                if self.stopped():
+                    return self._best(self._found), False
+            skipped = 0
+            self._next = first + self._rows, 0
+        return self._best(self._found), True
 
     def _best(self, cuts: list[Piece]) -> list[Piece]:
-        cuts.sort(key=lambda cut: self._price(cut.length) - cut.gain)
-        return sorted(cuts[:_MOST_CUTS], key=lambda cut: (cut.place, cut.length))
+        best = sorted(cuts, key=lambda cut: self._price(cut.length) - cut.gain)
+        return sorted(best[:_MOST_CUTS], key=lambda cut: (cut.place, cut.length))
 
     def _cuts_of(
         self, length: int, first: int, last: int, stays: Sequence[float]
@@ -331,8 +344,9 @@ class Rows:
         """The best pieces for every number of bytes that they may have together."""
         done: _Chains = {0: (0.0, None)}
         open_: list[tuple[Piece, _Chains]] = []
+        limit = time.monotonic() + _MOST_SECONDS_MORE
         for cut in cuts:
-            if self._stopped():
+            if time.monotonic() > limit and self.stopped():
                 break
             still = []
             for other, chains in open_:

@@ -128,6 +128,8 @@ class View:
     """The part of the picture where the choices differ, if that is not the whole row."""
     page: tuple[int, int] | None = None
     """Which picture is shown, and how many the file has, if there are more than one."""
+    marked: tuple[tuple[int, bool], ...] = ()
+    """The numbers of the pictures with junk or other damage, and whether each one fits now."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

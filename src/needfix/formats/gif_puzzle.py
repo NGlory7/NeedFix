@@ -5,7 +5,7 @@ from math import inf
 
 from PIL import Image
 
-from needfix.deletions import Deletions, place_after, remove
+from needfix.deletions import Deletions, place_after, remove, with_removed
 from needfix.formats.bitmap_puzzle import MOST_CHOICES, Stopped, in_file, is_banned
 from needfix.formats.gif import MOST_REST, Picture, chain_end, content
 from needfix.formats.gif_grid import Cell, Endings, grids
@@ -17,6 +17,7 @@ from needfix.formats.gif_view import in_order, roughness_of_rows, stored_rows
 _MOST_SHIFTS = 30
 _MOST_BEFORE = 3
 """The picture often goes wrong only behind the next block with junk, or the one after that."""
+_STEP = 8
 _AIM, _BEHIND = 16, 24
 """In rows: so far in front of a block, the person may still mean it, and so far behind the
 place that the person shows, the choices are followed at least."""
@@ -31,6 +32,10 @@ class _Blocks:
     data: bytes
     lead: int
     cells: tuple[Cell, ...]
+
+    @property
+    def surplus(self) -> int:
+        return self.lead + sum(cell.junk for cell in self.cells)
 
 
 def healthy_cells(data: bytes, picture: Picture) -> tuple[Cell, ...]:
@@ -124,7 +129,11 @@ class GifPuzzle:
             return [self._blocks]
         data = remove(self._data, fixed)
         ways = grids(data, self._picture.data, Endings(data, self._screen), stopped)
-        found = [_Blocks(fixed, data, way.lead, way.cells) for way in ways[:_MOST_WAYS]]
+        # Where the picture ends and how much is too much in it is known.
+        gone = sum(length for _, length in fixed)
+        ways = [way for way in ways if way.end == self._end - gone]
+        read = (_Blocks(fixed, data, way.lead, way.cells) for way in ways)
+        found = [blocks for blocks in read if blocks.surplus == self._surplus - gone][:_MOST_WAYS]
         if found and not stopped():
             self._blocks = found[0]
         return found
@@ -199,8 +208,10 @@ class GifPuzzle:
         """Other places in the blocks in front of the spot, the smoothest pictures first."""
         width = self._picture.width
         near = [n for n, stop in enumerate(view.stops) if stop.begin <= place + _AIM * width]
-        found = []
+        found: list[tuple[tuple[int, int], Seen]] = []
         for number in reversed(near[-_MOST_BEFORE:]):
+            if found and stopped():
+                break
             ways = other_places(
                 blocks.data,
                 self._picture,
@@ -212,6 +223,8 @@ class GifPuzzle:
                 banned,
             )
             for way in ways:
+                if found and stopped():
+                    break
                 other = spans.view(way)
                 shift = other.stops[number + 1].begin if number + 1 < len(other.stops) else 0
                 found.append(((number, shift), other))
@@ -260,6 +273,22 @@ class GifPuzzle:
             return None
         row, column = divmod(min(len(pixels), self._picture.pixels - 1), self._picture.width)
         return stored_rows(self._picture)[row], column
+
+    def offset_of(self, spot: tuple[int, int], deletions: Deletions) -> int:
+        """Precise to a few bytes, because a code stands for several pixels."""
+        place, start = self._place(spot), self._picture.data
+        here = tuple((offset - start, length) for offset, length in deletions)
+        blocks = remove(self._data[start : self._end], here)
+        lzw = Lzw(self._picture.code_size, self._picture.pixels)
+        at = 0
+        while at < len(blocks) and blocks[at]:
+            end = at + 1 + blocks[at]
+            for first in range(at + 1, end, _STEP):
+                lzw.feed(blocks[first : min(end, first + _STEP)])
+                if lzw.pixels > place or lzw.broken:
+                    return with_removed(start + first, deletions)
+            at = end
+        return with_removed(start + max(0, min(at, len(blocks)) - 1), deletions)
 
     def in_front(self, deletions: Deletions, spot: tuple[int, int]) -> Deletions:
         place = self._place(spot)

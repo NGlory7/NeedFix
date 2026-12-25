@@ -5,6 +5,7 @@
 const $ = (id) => document.getElementById(id);
 const THUMB_WIDTH = 480;
 const FIRST_CHOICES = 6;
+const MOST_MARKED = 12;
 const LINES = 6;
 const NOW = -1; // the picture as it is, to compare the choices with
 
@@ -125,8 +126,7 @@ async function act(path, body) {
 
 const cut = () => selected && !working() && act("/api/cut", selected);
 const undo = () => view.can_undo && !busy && act("/api/undo", {});
-const turnTo = (step) =>
-  view.page && !working() && act("/api/turn", { page: view.page[0] + step });
+const turnTo = (page) => view.page && !working() && act("/api/turn", { page });
 const lookAt = (spot) => view.can_guess && !working() && act("/api/look", spot);
 
 async function save(force) {
@@ -236,7 +236,7 @@ function drawTop() {
   const gone = view.cuts.reduce((sum, one) => sum + one.length, 0);
   const total = view.surplus;
   const none = view.size ? "left_none" : "left_unknown";
-  const text = total === 0 ? none : gone >= total ? "left_all" : "left";
+  const text = total === 0 ? none : gone > total ? "left_too_many" : gone === total ? "left_all" : "left";
   $("left").textContent = file.kind === "JPEG" ? squaresLeft() : say(text, { total, gone });
   $("gauge").parentElement.hidden = file.kind === "JPEG";
   $("gauge").style.width = total ? Math.min(100, (gone / total) * 100) + "%" : "0";
@@ -300,6 +300,19 @@ function drawPages() {
   $("pageNumber").textContent = say("page", { number: page + 1, count });
   $("pageBefore").disabled = working() || page === 0;
   $("pageBehind").disabled = working() || page + 1 >= count;
+  const near = [...view.marked].sort((a, b) => Math.abs(a[0] - page) - Math.abs(b[0] - page));
+  const shown = near.slice(0, MOST_MARKED).sort((a, b) => a[0] - b[0]);
+  $("marked").replaceChildren(
+    ...shown.map(([one, right]) => {
+      const made = button(String(one + 1), right ? "plain" : "plain wrong", () => turnTo(one));
+      made.title = say(right ? "marked_right" : "marked_wrong", { number: one + 1 });
+      made.setAttribute("aria-label", made.title);
+      if (one === page) made.setAttribute("aria-current", "true");
+      made.disabled = working();
+      return made;
+    }),
+  );
+  $("markedTitle").hidden = !shown.length;
 }
 
 function drawMarks() {
@@ -474,7 +487,14 @@ function drawPanel() {
   if (checking()) {
     title.textContent = texts.check;
     about.textContent = texts.check_about;
-    row.append(button(texts.check_save, "solid", () => save(false)));
+    const other = view.marked.find(([page, right]) => !right && page !== view.page[0]);
+    if (other) {
+      const number = other[0] + 1;
+      about.textContent = say("check_others", { number });
+      row.append(button(say("go_to_page", { number }), "solid", () => turnTo(other[0])));
+    } else {
+      row.append(button(texts.check_save, "solid", () => save(false)));
+    }
     row.append(button(texts.go_on, "plain", own));
     panel.replaceChildren(title, about, row);
     if (view.broken_row !== null) panel.append(element("p", "hint", texts.check_doubt));
@@ -651,8 +671,8 @@ function listen() {
   $("lengthUp").onclick = () => nudge(0, 1);
   $("earlier").onclick = () => turn(-LINES);
   $("later").onclick = () => turn(LINES);
-  $("pageBefore").onclick = () => turnTo(-1);
-  $("pageBehind").onclick = () => turnTo(1);
+  $("pageBefore").onclick = () => turnTo(view.page[0] - 1);
+  $("pageBehind").onclick = () => turnTo(view.page[0] + 1);
   $("putBack").onclick = () => shown !== null && act("/api/put-back", { index: shown });
   $("start").onchange = () => {
     const offset = parseInt($("start").value, 16);

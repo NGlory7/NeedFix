@@ -69,6 +69,8 @@ class _State(State):
     """What the person has put back."""
     changed: bool = False
     """Whether the engine has to find new places for the rest."""
+    returned: bool = False
+    """Whether that is because the person has put something back."""
     chosen: bool = False
     """Whether the engine has to go on behind what the person has just chosen."""
     spot: tuple[int, int] | None = None
@@ -84,6 +86,10 @@ class _State(State):
         return self.solutions[self.page]
 
 
+def _overlap(one: tuple[int, int], other: tuple[int, int]) -> bool:
+    return one[0] < sum(other) and other[0] < sum(one)
+
+
 def _with(values: tuple[Deletions, ...], page: int, value: Deletions) -> tuple[Deletions, ...]:
     return (*values[:page], value, *values[page + 1 :])
 
@@ -97,6 +103,8 @@ class BitmapSession(Session[_State]):
         super().__init__(*args, **options)  # type: ignore[arg-type]
         self._painting = threading.Lock()
         self._images: dict[tuple[int, Deletions, bytes | None], Image.Image] = {}
+        self._fitting: dict[tuple[int, Deletions], bool] = {}
+        """What was worked out about every picture, because there may be hundreds of them."""
 
     def _first_state(self) -> _State:
         return _State()
@@ -113,7 +121,13 @@ class BitmapSession(Session[_State]):
             new = [cut for cut in deletions if cut not in state.deletions]
             # The person has seen that the picture is right up to there, so this has to stay.
             seen = puzzle.in_front(deletions, state.spot) if new and state.spot else ()
-            fixed = tuple(sorted({*state.fixed[page], *(cut for cut in seen if cut in new)}))
+            # What was fixed before is in there as well, perhaps as a part of a longer piece.
+            fixed = tuple(
+                cut
+                for cut in deletions
+                if (cut in seen and cut in new)
+                or any(_overlap(cut, old) for old in state.fixed[page])
+            )
             return replace(
                 self._again(state),
                 solutions=_with(state.solutions, page, deletions),
@@ -124,7 +138,7 @@ class BitmapSession(Session[_State]):
         first, size = puzzle.region
         if not (first <= offset and offset + length <= first + size and length > 0):
             raise BadActionError(messages.OUTSIDE_OF_THE_PIXELS)
-        if (offset, length) in state.fixed[page]:
+        if any(o <= offset and offset + length <= o + n for o, n in state.fixed[page]):
             raise BadActionError(messages.ALREADY_CUT)
         fixed = joined(state.fixed[page], offset, length)
         # Whoever deletes bytes that were put back before has changed their mind.
@@ -146,17 +160,15 @@ class BitmapSession(Session[_State]):
         return replace(self._again(state), spot=(row, column))
 
     def _without_cut(self, state: _State, cut: Cut) -> _State:
+        """A piece on the page may consist of what the person and what the engine has deleted."""
         page, one = state.page, (cut.offset, cut.length)
-        fixed, banned = state.fixed[page], state.banned[page]
-        if one in fixed:
-            fixed = tuple(other for other in fixed if other != one)
-        else:
-            banned = (*banned, one)
+        fixed = tuple(other for other in state.fixed[page] if not _overlap(one, other))
         return replace(
             self._again(state),
             fixed=_with(state.fixed, page, fixed),
-            banned=_with(state.banned, page, banned),
+            banned=_with(state.banned, page, (*state.banned[page], one)),
             changed=True,
+            returned=True,
         )
 
     def _turned(self, state: _State, page: int) -> _State:
@@ -173,6 +185,7 @@ class BitmapSession(Session[_State]):
             spot=None,
             choices=(),
             changed=False,
+            returned=False,
             chosen=False,
         )
 
@@ -185,8 +198,15 @@ class BitmapSession(Session[_State]):
             now = {*state.deletions, *self._among_colours(state, state.places), *names}
             cuts = *choice.deletions, *self._among_colours(state, choice.places)
             new = [cut for cut in cuts if cut not in now]
-            names.append(new[0] if new else (0, len(names) + 1))
+            new += [cut for cut in cuts if cut not in names]
+            names.append(new[0] if new else self._other_name(state, names))
         return names
+
+    @staticmethod
+    def _other_name(state: _State, names: list[tuple[int, int]]) -> tuple[int, int]:
+        assert state.puzzle
+        first, length = state.puzzle.region
+        return next((first, n) for n in range(1, length + 1) if (first, n) not in names)
 
     @staticmethod
     def _among_colours(state: _State, places: tuple[int, ...]) -> Deletions:
@@ -238,7 +258,8 @@ class BitmapSession(Session[_State]):
         for page, deletions in enumerate(state.solutions):
             here = page == state.page
             for offset, length in deletions:
-                by = By.PERSON if (offset, length) in state.fixed[page] else By.ENGINE
+                mine = any(_overlap((offset, length), cut) for cut in state.fixed[page])
+                by = By.PERSON if mine else By.ENGINE
                 row = puzzle.row_of(offset, deletions) if here else None
                 cuts.append(Cut(offset, length, by, not here, row))
         if state.spot:
@@ -247,7 +268,7 @@ class BitmapSession(Session[_State]):
                 view,
                 broken_row=row,
                 broken_column=column,
-                broken_at=puzzle.region[0],
+                broken_at=puzzle.offset_of(state.spot, state.deletions),
                 zoom=zoom_around(row, column, puzzle.size, _UNIT),
             )
         return replace(
@@ -260,6 +281,25 @@ class BitmapSession(Session[_State]):
             can_guess=True,
             unit=_UNIT,
             page=(state.page, len(document.pages)) if len(document.pages) > 1 else None,
+            marked=self._marked(state) if len(document.pages) > 1 else (),
+        )
+
+    def _fits(self, state: _State, page: int) -> bool:
+        assert state.document
+        key = page, state.solutions[page]
+        if key not in self._fitting:
+            self._fitting[key] = state.document.pages[page].fits(state.solutions[page])
+        return self._fitting[key]
+
+    def _marked(self, state: _State) -> tuple[tuple[int, bool], ...]:
+        """The pictures that are worth a look."""
+        assert state.document
+        among = {page for colours in state.document.colours for page in colours.pages[:1]}
+        fits = [(page, self._fits(state, page)) for page in range(len(state.solutions))]
+        return tuple(
+            (page, right)
+            for page, right in fits
+            if not right or state.solutions[page] or page in among
         )
 
     @staticmethod
@@ -268,13 +308,9 @@ class BitmapSession(Session[_State]):
         image = _opened(state.result)
         return image.size if image else None
 
-    @staticmethod
-    def _outcome(state: _State) -> Outcome:
+    def _outcome(self, state: _State) -> Outcome:
         assert state.document and state.result
-        right = all(
-            page.fits(deletions)
-            for page, deletions in zip(state.document.pages, state.solutions, strict=True)
-        )
+        right = all(self._fits(state, page) for page in range(len(state.solutions)))
         if state.result.unsolved and state.solutions == state.document.solutions:
             return state.result.outcome
         lost = any(edit.reason == "unreadable" for edit in state.document.rest)
@@ -384,66 +420,72 @@ class BitmapSession(Session[_State]):
 
         if state.result is None:
             state = self._examine(state, stopped)
-        elif state.puzzle and state.spot:
-            choices = self._choices(state, state.spot, stopped)
+        page, puzzle, before = state.page, state.puzzle, state.solutions
+        if puzzle and (gone := sum(n for _, n in state.fixed[page])) > puzzle.surplus:
+            solutions = _with(before, page, state.fixed[page])
+            error = messages.too_many_deleted(gone, puzzle.surplus)
+            return replace(state, phase=Phase.STUCK, solutions=solutions, error=error)
+        if puzzle and state.spot:
+            choices, enough = self._choices(state, state.spot, stopped)
             if stopped():
                 raise StaleError
             if choices:
                 return replace(state, phase=Phase.ASKING, choices=choices)
-            return replace(state, phase=Phase.STUCK, error=messages.NO_OTHER_WAY)
-        elif state.puzzle and (state.changed or state.chosen):
-            page, puzzle = state.page, state.puzzle
+            error = messages.NO_OTHER_WAY if enough else messages.NOT_YET
+            return replace(state, phase=Phase.STUCK, error=error)
+        if puzzle and (state.changed or state.chosen):
             fixed, banned = state.fixed[page], state.banned[page]
-            gone = sum(length for _, length in fixed)
-            if gone > puzzle.surplus:
-                state = replace(state, solutions=_with(state.solutions, page, fixed))
-                error = messages.too_many_deleted(gone, puzzle.surplus)
-                return replace(state, phase=Phase.STUCK, changed=False, error=error)
             if state.chosen:
                 found = puzzle.finish(state.deletions, fixed, banned, late)
             else:
                 found = puzzle.solve(fixed, banned, late)
-            solutions = _with(state.solutions, page, found)
-            state = replace(state, solutions=solutions, changed=False, chosen=False)
+            state = replace(state, solutions=_with(before, page, found))
         if stopped():
             raise StaleError
         if state.document is None:
             assert state.result
             phase = Phase.OPENS if state.result.outcome is Outcome.OPENS else Phase.STUCK
             return replace(state, phase=phase)
-        assert state.puzzle
-        if state.puzzle.fits(state.deletions):
+        assert puzzle
+        if state.returned and state.solutions == before:
+            return replace(state, phase=Phase.STUCK, error=messages.NOTHING_ELSE)
+        if self._fits(state, page):
             return replace(state, phase=Phase.CHECK)
         # The search got stuck, so ask what it looks like there.
-        spot = state.puzzle.trouble(state.deletions)
-        choices = self._choices(state, spot, stopped) if spot else ()
+        spot = puzzle.trouble(state.deletions)
+        choices = self._choices(state, spot, stopped)[0] if spot else ()
         if stopped():
             raise StaleError
         if choices:
             return replace(state, phase=Phase.ASKING, spot=spot, choices=choices)
         return replace(state, phase=Phase.STUCK)
 
-    @staticmethod
     def _choices(
-        state: _State, spot: tuple[int, int], stopped: Callable[[], bool]
-    ) -> tuple[_Choice, ...]:
-        """Other shifts and other colours. Both can look wrong, so the best of both come first."""
+        self, state: _State, spot: tuple[int, int], stopped: Callable[[], bool]
+    ) -> tuple[tuple[_Choice, ...], bool]:
+        """Other shifts and other colours, and whether the time was enough to look for them. Both
+        can look wrong, so the best of both come first."""
         assert state.puzzle and state.document
         page, deletions = state.page, state.deletions
         fixed, banned = state.fixed[page], state.banned[page]
-        limit = time.monotonic() + _MOST_SECONDS
+        # For a large picture this may be too short. Then somebody has to wait longer.
+        for seconds in (_MOST_SECONDS, self._budget):
+            limit = time.monotonic() + seconds
 
-        def late() -> bool:
-            return stopped() or time.monotonic() > limit
+            def late(limit: float = limit) -> bool:
+                return stopped() or time.monotonic() > limit
 
-        others = state.puzzle.others(deletions, fixed, banned, spot, late)
+            others = state.puzzle.others(deletions, fixed, banned, spot, late)
+            enough = not late()
+            if others or enough or stopped():
+                break
         shifted = [_Choice(other, state.places) for other in others]
         coloured = []
         if state.puzzle.fits(deletions):
             places = state.document.other_places(page, state.places, deletions, spot)
             coloured = [_Choice(deletions, other) for other in places]
         both = [one for pair in zip_longest(coloured, shifted) for one in pair if one]
-        return tuple(both[:MOST_CHOICES])
+        return tuple(both[:MOST_CHOICES]), enough
 
     def _examine(self, state: _State, stopped: Callable[[], bool]) -> _State:
         """Let the engine try alone, as far as it gets."""

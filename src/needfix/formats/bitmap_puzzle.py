@@ -62,6 +62,9 @@ class Puzzle(Protocol):
     def in_front(self, deletions: Deletions, spot: tuple[int, int]) -> Deletions:
         """Those on which the picture in front of a place depends."""
 
+    def offset_of(self, spot: tuple[int, int], deletions: Deletions) -> int:
+        """The byte of the file from which a pixel comes."""
+
     def fits(self, deletions: Deletions) -> bool:
         """Whether the picture has exactly the right size with them."""
 
