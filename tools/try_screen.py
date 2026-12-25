@@ -2,13 +2,15 @@
 
     python tools/try_screen.py FOLDER --count 10 --limit 12 --files 2 --jobs 8
     python tools/try_screen.py FOLDER --type gif --as-size 420 --most 3
+    python tools/try_screen.py FOLDER --type png --as-size 420 --most 3
 
 The person knows the original, points roughly at the first place that looks wrong and takes
 the choice that looks best. Prints how many pictures are at least 95 % right before and after,
-and how long the questions took.
+and how long the questions took. A PNG file only counts if it is exactly the original one.
 """
 
 import argparse
+import io
 import statistics
 import sys
 import time
@@ -22,12 +24,14 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
 
 from bitmap_person import BitmapPerson, Pages
 from person import Person, settled
+from PIL import Image
 
 from needfix.bench import BenchCase, iter_cases, right_share
 from needfix.errors import NeedFixError
 from needfix.formats.gif import blocks
 from needfix.identify import FileType
 from needfix.screens import open_session
+from needfix.session import Phase
 
 _NEARLY_RIGHT = 0.95
 
@@ -43,6 +47,71 @@ def pages_with_junk(case: BenchCase) -> tuple[int, ...]:
         moved += junk.length
         found.add(bisect_right(ends, place))
     return tuple(sorted(number for number in found if number < len(ends))) or (0,)
+
+
+def right_rows(original: Image.Image, shown: bytes) -> int:
+    """How many rows from the top are like in the original."""
+    with Image.open(io.BytesIO(shown)) as image:
+        found = image.convert("RGBA").tobytes()
+    wanted, stride = original.tobytes(), 4 * original.width
+    differs = (
+        y for y in range(original.height) if not equal_row(found, wanted, y * stride, stride)
+    )
+    return next(differs, original.height)
+
+
+def equal_row(one: bytes, other: bytes, begin: int, stride: int) -> bool:
+    return one[begin : begin + stride] == other[begin : begin + stride]
+
+
+def try_png(
+    case: BenchCase, budget: float, jobs: int, seconds: float, most: int
+) -> dict[str, object]:
+    """The person takes the choice with which the picture goes on rightly for the most rows, and
+    points at the first wrong row if there is none. In the end only a proven file counts."""
+    with Image.open(io.BytesIO(case.original)) as image:
+        original = image.convert("RGBA")
+    session = open_session(case.type, case.damaged.data, budget, jobs)
+    session.start()
+    questions, pointed, ranks, waits = 0, 0, [], []
+    try:
+        view = settled(session, budget + 60)
+        before = float(view.phase is Phase.SOLVED)
+        end = time.monotonic() + seconds
+        while view.phase in (Phase.ASKING, Phase.STUCK) and time.monotonic() < end:
+            now = right_rows(original, session.picture(width=original.width))
+            rows = [
+                right_rows(original, session.picture((c.offset, c.length), width=original.width))
+                for c in view.choices
+            ]
+            begin = time.monotonic()
+            if rows and max(rows) > now:
+                rank = rows.index(max(rows))
+                ranks.append(rank + 1)
+                questions += 1
+                session.cut(view.version, view.choices[rank].offset, view.choices[rank].length)
+            elif view.can_guess and pointed < most and now < original.height:
+                pointed += 1
+                session.look_at(view.version, now)
+            else:
+                break
+            view = settled(session, budget + 60)
+            waits.append(time.monotonic() - begin)
+        after = float(session.output().data == case.original)
+        name = f"{case.name} {case.style}"
+        about = {"phase": view.phase, "questions": questions + pointed, "waits": waits}
+        return {
+            "name": name,
+            "before": before,
+            "after": after,
+            **about,
+            "ranks": ranks,
+            "asked": [],
+        }
+    except NeedFixError as error:
+        return {"name": f"{case.name} {case.style}", "error": str(error)}
+    finally:
+        session.close()
 
 
 def try_bitmap(
@@ -74,6 +143,8 @@ def try_bitmap(
 def try_one(
     case: BenchCase, budget: float, jobs: int, seconds: float, most: int
 ) -> dict[str, object]:
+    if case.type is FileType.PNG:
+        return try_png(case, budget, jobs, seconds, most)
     if case.type is not FileType.JPEG:
         return try_bitmap(case, budget, jobs, seconds, most)
     session = open_session(FileType.JPEG, case.damaged.data, budget, jobs)
@@ -105,14 +176,19 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--type", choices=["jpeg", "gif", "bmp"], default="jpeg")
+    parser.add_argument("--type", choices=["png", "jpeg", "gif", "bmp"], default="jpeg")
     parser.add_argument("--as-size", type=int, help="turn all pictures into this type and size")
     parser.add_argument("--count", type=int, default=10)
     parser.add_argument("--limit", type=int, default=12)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--budget", type=float, default=20)
     parser.add_argument("--seconds", type=float, default=120, help="for the person")
-    parser.add_argument("--most", type=int, default=20, help="questions in a GIF or BMP file")
+    parser.add_argument(
+        "--most",
+        type=int,
+        default=20,
+        help="times the person points at a place in a PNG, GIF or BMP file",
+    )
     parser.add_argument("--files", type=int, default=2, help="files at the same time")
     parser.add_argument("--jobs", type=int, default=8, help="processes for each file")
     args = parser.parse_args()
