@@ -11,6 +11,9 @@ from needfix.formats import Outcome, RepairResult, Structure, analyze
 from needfix.identify import FileType, Identification, SignatureMatch, identify
 from needfix.repairing import Entry, Repaired
 
+FORMAT = 1
+"""The number of the format of all JSON reports. It changes if a field is renamed, removed or
+gets another meaning, but not if one is added."""
 _MAX_HINTS = 20
 _NOT_CHUNKS = ("signature", "trailing")
 
@@ -76,6 +79,7 @@ def render_text(report: ScanReport) -> str:
 def to_json(report: ScanReport) -> dict[str, object]:
     signature, structure = report.signature, report.structure
     return {
+        "version": FORMAT,
         "type": report.file_type and str(report.file_type),
         "signature": signature
         and {
@@ -156,7 +160,7 @@ def entry_to_json(entry: Entry) -> dict[str, object]:
 
 def repaired_to_json(done: Repaired | None) -> dict[str, object]:
     if done is None:
-        return {"type": None}
+        return {"version": FORMAT, "type": None}
     extra = done.extra and {
         "offset": done.extra.offset,
         "length": done.extra.length,
@@ -165,7 +169,7 @@ def repaired_to_json(done: Repaired | None) -> dict[str, object]:
     }
     shown = done.preview and str(done.preview)
     about = repair_to_json(done.file_type, done.result, done.output)
-    return {**about, "preview": shown, "extra": extra}
+    return {"version": FORMAT, **about, "preview": shown, "extra": extra}
 
 
 def render_repair(

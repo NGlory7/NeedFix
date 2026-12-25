@@ -28,6 +28,7 @@ from needfix.repairing import (
     repair_folder,
 )
 from needfix.report import (
+    FORMAT,
     entry_to_json,
     render_entry,
     render_folder,
@@ -78,7 +79,8 @@ def _corrupt(args: argparse.Namespace) -> int:
         damage_header=args.header,
     )
     result = corrupt(original, options)
-    truth = _json_bytes({"seed": args.seed, "source": source.name, **result.truth()})
+    about = {"version": FORMAT, "seed": args.seed, "source": source.name}
+    truth = _json_bytes({**about, **result.truth()})
     write_output(output, result.data, source=source, force=args.force)
     write_output(truth_path, truth, source=source, force=args.force)
     junk = sum(insertion.length for insertion in result.insertions)
