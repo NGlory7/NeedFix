@@ -6,7 +6,7 @@ from needfix.deletions import Deletions
 from needfix.formats.gif import MOST_REST
 from needfix.formats.gif_lzw import Lzw
 
-_MOST_PAIRS = 3000
+_MOST_PAIRS = 10_000
 
 type Try = tuple[Lzw, Deletions, bytes]
 """How to go on behind a block, what was left out in it, and its pixels."""

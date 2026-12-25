@@ -200,6 +200,8 @@ class _Repair:
         self._loose: _Loose | None = None
         self._known: dict[tuple[int, int], bool] = {}
         """Which pictures are healthy, by the place and the number of their pixels."""
+        self._first: int | None = None
+        """Where the first part behind the colours begins."""
         self._at = 0
         """Everything in front of this place is done."""
 
@@ -280,7 +282,7 @@ class _Repair:
         return False
 
     def _repair(self) -> None:
-        offset = self._repair_front()
+        offset = self._first = self._repair_front()
         endings = Endings(self._data, self._screen, lambda: time.monotonic() > self._deadline)
         while offset is not None:
             self._at = offset
@@ -357,8 +359,9 @@ class _Repair:
     def _repair_screen(self) -> None:
         """Set the size of the screen right if the pictures say that it is wrong.
 
-        In nearly all files the pictures fill the screen. If nothing else in the first bytes is
-        damaged, one of the two numbers has to be right, or both far too large."""
+        In nearly all files the pictures fill the screen. If there are several and nothing else
+        in the first bytes is damaged, one of the two numbers has to be right, or both far too
+        large."""
         wanted = self._extent
         if not self._pages or not (self._edits or self._has_junk()) or max(wanted) > _LARGEST:
             return
@@ -366,7 +369,8 @@ class _Repair:
         same = sum(a == b for a, b in zip(size, wanted, strict=True))
         far = all(a > _FAR * b for a, b in zip(size, wanted, strict=True))
         fits = all(a >= b for a, b in zip(size, wanted, strict=True))
-        if same == 2 or (fits and same == 0 and not far and not self._size_is_doubtful):
+        clear = same == 1 or far or len(self._pages) == 1 or self._size_is_doubtful
+        if same == 2 or (fits and not clear):
             return
         junk = [e for e in self._edits if not e.data and e.offset < SCREEN]
         for number, value in ((6, wanted[0]), (8, wanted[1])):
@@ -407,7 +411,10 @@ class _Repair:
         if picture is None:
             return None
         if picture.pixels > MAX_PIXELS:
-            raise NeedFixError(messages.too_many_pixels(picture.width, picture.height, MAX_PIXELS))
+            if offset == self._first and found.reach == _numbers(self._head):
+                size = picture.width, picture.height
+                raise NeedFixError(messages.too_many_pixels(*size, MAX_PIXELS))
+            return self._skip(offset, endings)  # that is damage and not meant
         right, down = found.reach
         self._extent = max(self._extent[0], right), max(self._extent[1], down)
         if self._is_complete(picture):

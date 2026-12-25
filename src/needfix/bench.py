@@ -14,7 +14,7 @@ from needfix import messages
 from needfix.corrupt import CorruptionOptions, CorruptionResult, JunkStyle, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import read_input
-from needfix.formats import Outcome, analyze, repair
+from needfix.formats import Outcome, RepairResult, analyze, repair
 from needfix.formats.png import SIGNATURE
 from needfix.identify import FileType, identify
 from needfix.workers import run_all
@@ -225,7 +225,10 @@ def _repair_case(task: _RepairTask) -> tuple[BenchCase, RepairCounts, float] | N
     if not _is_proven(case, task):
         return None
     start = time.monotonic()
-    result = repair(case.type, case.damaged.data, start + task.budget, task.search_jobs)
+    try:
+        result = repair(case.type, case.damaged.data, start + task.budget, task.search_jobs)
+    except NeedFixError:  # damage can make a picture look far too large
+        result = RepairResult(Outcome.FAILED, case.damaged.data, (), (), 0, 0)
     seconds = time.monotonic() - start
     exact = result.data == case.original
     verified = result.outcome is Outcome.VERIFIED

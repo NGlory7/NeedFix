@@ -239,6 +239,25 @@ def test_a_canvas_that_is_too_small_and_junk_in_the_picture(size):
     assert result.outcome is Outcome.OPENS and right_share(original, result.data) > 0.95
 
 
+def test_a_canvas_that_is_a_little_too_large_for_one_picture():
+    original = gif(Frame(picture(280, 90)))
+    place = pictures(original)[0].data + 3000
+    damaged = insert(canvas(original, 311, 97), place, b"\x91\x02\x5b\x77\x31\xe0")
+    result = repaired(GIF, damaged)
+    assert result.outcome is Outcome.OPENS and right_share(original, result.data) > 0.95
+    # Without any junk, the canvas can just as well be meant like that.
+    assert repaired(GIF, canvas(original, 311, 97)).edits == ()
+
+
+def test_impossible_sizes_are_damage_and_no_reason_to_stop():
+    original = animation(3, 200, 150)
+    part = pictures(original)[1]
+    damaged = original[: part.offset + 5] + b"\x30\x80\x29\x92" + original[part.offset + 9 :]
+    result = repaired(GIF, damaged)
+    assert len(pictures(result.data)) >= 2
+    assert result.outcome is Outcome.PARTIAL
+
+
 def test_a_picture_far_outside_of_the_canvas():
     """The canvas cannot be so large that this picture fits on it."""
     first, far = Frame(small(100, 80)), Frame(small(60, 40, 1), left=65_500, top=65_510)
