@@ -461,6 +461,7 @@ class _Repair:
         end = len(self._data) if following is None else following
         self._unsolved.append(Region("unknown", offset, end - offset, False, None))
         self._edits = [edit for edit in self._edits if edit.offset < offset]
+        self._among = [colours for colours in self._among if _edit_of(colours) in self._edits]
         if not self._pages and following is None:
             return None
         self._delete(offset, end - offset, "unreadable")

@@ -25,7 +25,7 @@ PICTURES = {
 def archive():
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as file:
-        file.writestr("flag.txt", "NEEDFIX{arkada}" * 5)
+        file.writestr(zipfile.ZipInfo("flag.txt"), "NEEDFIX{arkada}" * 5)  # no time in it
     return buffer.getvalue()
 
 
