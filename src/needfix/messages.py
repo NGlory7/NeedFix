@@ -20,6 +20,9 @@ MIN_HELP = "bir çöpün en az bayt sayısı (varsayılan: %(default)s)"
 MAX_HELP = "bir çöpün en fazla bayt sayısı (varsayılan: %(default)s)"
 HEADER_HELP = "ilk 10 bayttan 1-4 tanesini de değiştir"
 OUTPUT_HELP = "çıktı dosyası"
+FILE_OR_FOLDER_HELP = "incelenecek dosya ya da içindeki bütün resimler onarılacak klasör"
+OUTPUT_OR_FOLDER_HELP = "çıktı dosyası; klasör onarılıyorsa çıktıların yazılacağı klasör"
+EXTRA_HELP = "resmin arkasına gizlenmiş veri varsa onu da ayrı bir dosyaya yaz"
 FORCE_HELP = "var olan çıktı dosyasının üzerine yaz"
 BENCH_HELP = "klasördeki görselleri bozup başarıyı ölçer"
 BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişmez"
@@ -47,6 +50,9 @@ NO_JUNK_STYLE = "En az bir çöp türü seçilmeli."
 BAD_BUDGET = "Süre sıfırdan büyük bir sayı olmalı."
 NOT_POSITIVE = "Dosya, piksel ve işlem sayısı en az 1 olmalı."
 SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
+FOLDER_NO_PICTURE = "resim değil"
+FOLDER_DONE = "daha önce onarılmış, yeniden onarmak için: --force"
+TYPE_NEEDS_A_FILE = "--type tek bir dosya içindir, klasörle birlikte kullanılamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
 UNSOLVED_TITLE = "Çözülemeyen yerler:"
@@ -468,6 +474,69 @@ def repair_outcome(outcome: Outcome, passed: int, total: int) -> str:
     if outcome is Outcome.PARTIAL and not total:
         return "Sonuç   : KISMİ, resmin bir bölümü kaymış, rengi değişmiş ya da bozuk olabilir"
     return "Sonuç   : " + _OUTCOMES[outcome].format(passed=passed, total=total)
+
+
+_EXTRAS = {
+    "zip": "bir ZIP arşivi",
+    "rar": "bir RAR arşivi",
+    "7z": "bir 7z arşivi",
+    "gz": "bir gzip dosyası",
+    "bz2": "bir bzip2 dosyası",
+    "xz": "bir xz dosyası",
+    "pdf": "bir PDF belgesi",
+    "png": "bir PNG resmi",
+    "jpg": "bir JPEG resmi",
+    "gif": "bir GIF resmi",
+    "ogg": "bir OGG ses dosyası",
+    "mp3": "bir MP3 ses dosyası",
+    "elf": "bir Linux programı",
+    "sqlite": "bir SQLite veritabanı",
+    "txt": "düz metin",
+    "bin": "türü bilinmeyen veri",
+}
+
+
+def extra_found(suffix: str, size: int, output: Path | None) -> str:
+    what = f"Ek veri : resmin arkasında {_EXTRAS[suffix]} var"
+    if output:
+        return f"{what}, şuraya yazıldı: {output}"
+    return f"{what} ({size} bayt). Ayrı bir dosyaya yazmak için: --extra"
+
+
+_SHORT_OUTCOMES = {
+    Outcome.VERIFIED: "DOĞRULANDI",
+    Outcome.OPENS: "AÇILIYOR",
+    Outcome.PARTIAL: "KISMİ",
+    Outcome.FAILED: "BAŞARISIZ",
+}
+
+
+def folder_healthy(file_type: FileType) -> str:
+    return f"{file_type.name}, sağlam"
+
+
+def folder_repaired(file_type: FileType, outcome: Outcome, output: Path | None) -> str:
+    text = f"{file_type.name}, {_SHORT_OUTCOMES[outcome]}"
+    return f"{text} -> {output.name}" if output else text
+
+
+def folder_extra(suffix: str, output: Path | None) -> str:
+    where = f" -> {output.name}" if output else " (yazmak için: --extra)"
+    return f"; arkasında {_EXTRAS[suffix]}{where}"
+
+
+def folder_summary(
+    repaired: int, healthy: int, done: int, failed: int, problems: int, others: int
+) -> str:
+    counts = (
+        (healthy, "sağlam"),
+        (done, "daha önce onarılmış"),
+        (failed, "onarılamadı"),
+        (problems, "okunamadı ya da yazılamadı"),
+        (others, "resim değil"),
+    )
+    parts = [f"{count} {what}" for count, what in counts if count]
+    return "\nToplam: " + ", ".join([f"{repaired} dosya onarıldı", *parts])
 
 
 def repair_unsolved(region: Region) -> str:

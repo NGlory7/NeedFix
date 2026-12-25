@@ -193,7 +193,7 @@ def test_interrupt_ends_the_other_processes(tmp_path):
 
 @pytest.mark.parametrize("option", ["-o", "--report"])
 def test_missing_folder_is_noticed_before_the_search(source, tmp_path, option, monkeypatch, capsys):
-    monkeypatch.setattr("needfix.cli.repair", lambda *_: pytest.fail("searched too early"))
+    monkeypatch.setattr("needfix.repairing.repair", lambda *_: pytest.fail("searched too early"))
     assert main(["repair", str(source), option, str(tmp_path / "yok" / "x")]) == 2
     assert "yok" in capsys.readouterr().err and files(tmp_path) == ["bozuk"]
 

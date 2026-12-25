@@ -18,6 +18,7 @@ from PIL import Image
 from needfix import messages
 from needfix.edits import Edit, Evidence, apply_edits, rewrite
 from needfix.errors import NeedFixError
+from needfix.extra import known_file
 from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
 from needfix.formats.bitmap_puzzle import Document
 from needfix.formats.bmp import (
@@ -108,9 +109,10 @@ def repair_with_puzzle(
     left = behind > (0 if way.deletions else MOST_PADDING)
     if left:
         edits.append(Edit.delete(len(data) - behind, behind, "trailing", Evidence.PROBABLE))
-    # A lot of data behind a healthy picture was hidden there. A few bytes could just as well be
-    # junk that does not show.
-    sure = not left or (behind > LONGEST_JUNK and way.clear and not way.deletions)
+    # Another file or a lot of data behind a healthy picture was hidden there. A few bytes could
+    # just as well be junk that does not show.
+    hidden = known_file(data[len(data) - behind :]) or (behind > LONGEST_JUNK and way.clear)
+    sure = not left or (hidden and not way.deletions)
     repaired = apply_edits(data, edits)
     missing = info.end > len(repaired)
     if not _opens(repaired):

@@ -7,7 +7,6 @@ import json
 import math
 import os
 import sys
-import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -16,9 +15,18 @@ from needfix.bench import DEFAULT_SIZE, iter_cases, run_bench, run_repair_bench
 from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import check_output, read_input, write_output
-from needfix.formats import Outcome, repair
-from needfix.identify import FileType, identify
-from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
+from needfix.formats import Outcome
+from needfix.identify import FileType, Identification, identify
+from needfix.repairing import Options, output_name, repair_file, repair_folder
+from needfix.report import (
+    render_entry,
+    render_folder,
+    render_repaired,
+    render_text,
+    repaired_to_json,
+    scan,
+    to_json,
+)
 from needfix.screens import open_session
 from needfix.session import DEFAULT_BUDGET
 from needfix.workers import DEFAULT_JOBS
@@ -28,8 +36,6 @@ EXIT_DAMAGED = 1
 EXIT_USER_ERROR = 2
 EXIT_UNRECOGNISED = 3
 EXIT_INTERRUPTED = 130
-_SUFFIXES = {FileType.JPEG: ".jpg", FileType.GIF: ".gif", FileType.BMP: ".bmp"}
-"""How the names of repaired files end. All others end with `.png`."""
 _REPAIR_EXIT_CODES = {
     Outcome.VERIFIED: EXIT_OK,
     Outcome.OPENS: EXIT_OK,
@@ -123,38 +129,56 @@ def _check_budget(seconds: float) -> None:
         raise NeedFixError(messages.BAD_BUDGET)
 
 
+def _type_of(identification: Identification) -> FileType | None:
+    return identification.best.type if identification.best else None
+
+
 def _repair(args: argparse.Namespace) -> int:
     source: Path = args.file
     _check_budget(args.budget)
     _check_jobs(args.jobs)
+    options = Options(args.type, args.budget, args.jobs, args.force, args.extra)
+    if source.is_dir():
+        return _repair_folder(source, args, options)
     data = read_input(source)
     identification = identify(data)
-    file_type: FileType | None = args.type
-    if file_type is None and identification.best:
-        file_type = identification.best.type
-    suffix = _SUFFIXES.get(file_type or FileType.PNG, ".png")
-    output: Path = args.output or source.with_name(f"{source.stem}.fixed{suffix}")
-    # Check the outputs first, so that nobody waits a minute for a refusal.
-    check_output(output, source=source, force=args.force)
+    file_type = args.type or _type_of(identification)
+    output: Path = args.output or source.with_name(output_name(source.stem, file_type))
+    stem = args.output.stem if args.output else source.stem
     if args.report:
         check_output(args.report, source=source, force=args.force)
         if output.resolve() == args.report.resolve():
             raise NeedFixError(messages.SAME_OUTPUTS)
-
-    if file_type is None:
+    done = repair_file(source, data, identification, output, stem, options)
+    if done is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
-    result = repair(file_type, data, time.monotonic() + args.budget, args.jobs)
-
-    written = output if result.edits and result.outcome is not Outcome.FAILED else None
-    report = _json_bytes(repair_to_json(file_type, result, written))
-    if written:
-        write_output(written, result.data, source=source, force=args.force)
-    match = next(c.signature for c in identification.candidates if c.type is file_type)
-    print(render_repair(file_type, match, result, written))
+    print(render_repaired(done))
     if args.report:
+        report = _json_bytes(repaired_to_json(done))
         write_output(args.report, report, source=source, force=args.force)
-    return _REPAIR_EXIT_CODES[result.outcome]
+    return _REPAIR_EXIT_CODES[done.result.outcome]
+
+
+def _repair_folder(folder: Path, args: argparse.Namespace, options: Options) -> int:
+    if args.report:
+        check_output(args.report, source=folder, force=args.force)
+    entries = []
+    for entry in repair_folder(folder, args.output or folder, options):
+        print(render_entry(entry), flush=True)
+        entries.append(entry)
+    print(render_folder(entries))
+    if args.report:
+        found = [
+            {"file": entry.name, "problem": entry.problem, **repaired_to_json(entry.repaired)}
+            for entry in entries
+        ]
+        write_output(args.report, _json_bytes(found), source=folder, force=args.force)
+    if not any(entry.repaired or entry.is_done for entry in entries):
+        return EXIT_UNRECOGNISED
+    outcomes = {entry.repaired.result.outcome for entry in entries if entry.repaired}
+    good = outcomes <= {Outcome.VERIFIED, Outcome.OPENS}
+    return EXIT_OK if good and not any(entry.problem for entry in entries) else EXIT_DAMAGED
 
 
 def _ui(args: argparse.Namespace) -> int:
@@ -163,9 +187,8 @@ def _ui(args: argparse.Namespace) -> int:
     _check_jobs(args.jobs)
     data = read_input(source)
     identification = identify(data)
-    best = identification.best
-    suffix = _SUFFIXES.get(best.type, ".png") if best else ".png"
-    output: Path = args.output or source.with_name(f"{source.stem}.fixed{suffix}")
+    name = output_name(source.stem, _type_of(identification))
+    output: Path = args.output or source.with_name(name)
     # Whether another file may be overwritten is asked on the page.
     check_output(output, source=source, force=True)
     if identification.best is None:
@@ -210,8 +233,11 @@ def _build_parser() -> argparse.ArgumentParser:
     command.set_defaults(run=_scan)
 
     command = commands.add_parser("repair", help=messages.REPAIR_HELP)
-    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
-    command.add_argument("-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_HELP)
+    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_OR_FOLDER_HELP)
+    command.add_argument(
+        "-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_OR_FOLDER_HELP
+    )
+    command.add_argument("--extra", action="store_true", help=messages.EXTRA_HELP)
     command.add_argument("--type", type=FileType, choices=list(FileType), help=messages.TYPE_HELP)
     command.add_argument("--report", type=Path, metavar="R.json", help=messages.REPORT_HELP)
     command.add_argument(

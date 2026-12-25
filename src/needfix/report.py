@@ -1,5 +1,6 @@
 """Collect what is known about a file and present it as text or JSON."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from needfix.candidates import RepeatHint, find_repeats
 from needfix.edits import EditKind, Evidence
 from needfix.formats import Outcome, RepairResult, Structure, analyze
 from needfix.identify import FileType, Identification, SignatureMatch, identify
+from needfix.repairing import Entry, Repaired
 
 _MAX_HINTS = 20
 _NOT_CHUNKS = ("signature", "trailing")
@@ -102,6 +104,56 @@ def to_json(report: ScanReport) -> dict[str, object]:
 
 
 _LEFT_OUT = ("damaged-chunk", "unreadable")
+
+
+def render_repaired(done: Repaired) -> str:
+    text = render_repair(done.file_type, done.signature, done.result, done.output)
+    if done.extra:
+        extra = done.extra
+        text += "\n" + messages.extra_found(extra.suffix, len(extra.data), done.extra_output)
+    return text
+
+
+def render_entry(entry: Entry) -> str:
+    """One line for a file of a folder."""
+    done = entry.repaired
+    if done is None:
+        text = entry.problem or (
+            messages.FOLDER_DONE if entry.is_done else messages.FOLDER_NO_PICTURE
+        )
+    elif done.is_healthy:
+        text = messages.folder_healthy(done.file_type)
+    else:
+        text = messages.folder_repaired(done.file_type, done.result.outcome, done.output)
+    if done and done.extra:
+        text += messages.folder_extra(done.extra.suffix, done.extra_output)
+    return f"{entry.name}: {text}"
+
+
+def render_folder(entries: Sequence[Entry]) -> str:
+    """What was done with all files of a folder."""
+    done = [entry.repaired for entry in entries if entry.repaired]
+    left = [entry for entry in entries if not entry.repaired]
+    return messages.folder_summary(
+        repaired=sum(one.output is not None for one in done),
+        healthy=sum(one.is_healthy for one in done),
+        done=sum(entry.is_done for entry in left),
+        failed=sum(one.output is None and not one.is_healthy for one in done),
+        problems=sum(entry.problem is not None for entry in left),
+        others=sum(entry.problem is None and not entry.is_done for entry in left),
+    )
+
+
+def repaired_to_json(done: Repaired | None) -> dict[str, object]:
+    if done is None:
+        return {"type": None}
+    extra = done.extra and {
+        "offset": done.extra.offset,
+        "length": len(done.extra.data),
+        "type": done.extra.suffix,
+        "output": done.extra_output and str(done.extra_output),
+    }
+    return {**repair_to_json(done.file_type, done.result, done.output), "extra": extra}
 
 
 def render_repair(
