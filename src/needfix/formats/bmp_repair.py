@@ -11,7 +11,7 @@ import warnings
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from itertools import accumulate
+from itertools import accumulate, chain
 
 from PIL import Image
 
@@ -31,6 +31,7 @@ from needfix.formats.bmp import (
     read_info,
     read_shape,
 )
+from needfix.formats.bmp_numbers import contradicts, other_numbers, roughness
 from needfix.formats.bmp_puzzle import BmpPuzzle
 from needfix.formats.bmp_rows import LONGEST_JUNK, find_junk
 from needfix.search import never
@@ -46,7 +47,12 @@ _PIECE = 3.0
 """What a deletion costs. A wrong number that can be worked out again is more likely."""
 _NUMBER = 2.0
 _UNUSUAL, _UNLIKELY, _IMPOSSIBLE = 1.0, 5.0, 50.0
+_CLOSE = 0.5
+_LEFT_OVER = 1.2
 _LONG_SIDE = 30_000
+_NARROW = 20
+_MOST_PIXELS = 1000
+"""That many for each byte are never reached, not even if they are compressed."""
 _LARGEST = 2**32 - 1
 
 
@@ -74,6 +80,8 @@ class _Way:
     offset: int = 0
     length: int = 0
     """The deletion in the second part, counted from its start."""
+    second: bytes = b""
+    """The second part, if numbers in it were written over."""
 
 
 def repair(data: bytes, deadline: float, jobs: int = 1) -> RepairResult:
@@ -93,6 +101,11 @@ def repair_with_puzzle(
     info = header.info
     if info is None:
         return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0), None
+    missing_most = info.readable and info.end > 2 * len(data) + _MOST_JUNK
+    if missing_most or info.width * info.height > _MOST_PIXELS * len(data):
+        # This cannot be the size of the picture.
+        header_region = Region("header", 0, min(header.start, len(data)), False, None)
+        return RepairResult(Outcome.FAILED, data, (), (header_region,), 0, 0), None
     if info.width * info.height > MAX_PIXELS:
         raise NeedFixError(messages.too_many_pixels(info.width, info.height, MAX_PIXELS))
     edits, start = [*header.edits], header.start
@@ -125,8 +138,10 @@ def repair_with_puzzle(
     sure = not left or (behind > LONGEST_JUNK and way.clear and not way.deletions)
     repaired = apply_edits(data, edits)
     missing = info.end > len(repaired)
-    if not _opens(repaired):
+    if not _opens(repaired + bytes(max(0, info.end - len(repaired)))):
         outcome = Outcome.FAILED
+    elif len(repaired) < info.start + info.stride:
+        outcome = Outcome.FAILED  # not even one row is left
     elif missing or not way.finished or not sure:
         outcome = Outcome.PARTIAL
     else:
@@ -157,13 +172,21 @@ def repair_header(data: bytes, deadline: float) -> HeaderFix:
     """Repair everything in front of the pixels until the deadline."""
     info = read_info(data)
     way = None
-    if info and data.startswith(SIGNATURE) and _agrees(info, len(data)):
+    agrees = info and _agrees(info, len(data)) and not contradicts(data, info)
+    if info and info.readable and info.end > len(data):
+        # If the size of the file is right, only its end is missing.
+        agrees = 0 <= info.file_size - info.end <= MOST_PADDING
+    if info and agrees and data.startswith(SIGNATURE):
         way = _Way(0.0, info, data[:FIRST_PART], FIRST_PART)
-    way = way or min(_ways(data, deadline), key=lambda way: way.cost, default=None)
+    ways = chain(_ways(data, deadline), _with_other_numbers(data))
+    way = way or _best(data, list(ways))
     if way is None:
         end = min(len(data), FIRST_PART + HEADER_SIZES[0])
         return HeaderFix((), None, 0, (Region("header", 0, end, False, None),) if end else ())
     edits = _changes(data[: way.place], way.first)
+    if way.second:
+        second = _changes(data[FIRST_PART : FIRST_PART + len(way.second)], way.second)
+        edits += [replace(edit, offset=edit.offset + FIRST_PART) for edit in second]
     moved = way.place - FIRST_PART + way.length
     if way.length:
         place = way.place + way.offset
@@ -181,6 +204,22 @@ def repair_header(data: bytes, deadline: float) -> HeaderFix:
             info = replace(info, palette=palette)
             moved += length
     return HeaderFix(tuple(edits), info, info.start + moved, ())
+
+
+def _best(data: bytes, ways: list[_Way]) -> _Way | None:
+    best = min(ways, key=lambda way: way.cost, default=None)
+    if best is None or not best.second:
+        return best
+    # A height and a width that were worked out may both fit. Only one gives even rows.
+    close: dict[int, _Way] = {}
+    for way in ways:
+        if way.second and way.info.readable and way.cost < best.cost + _CLOSE:
+            known = close.get(way.info.stride)
+            if known is None or way.cost < known.cost:
+                close[way.info.stride] = way
+    if len(close) < 2:
+        return best
+    return min(close.values(), key=lambda way: roughness(data, way.info.start, way.info.stride))
 
 
 def _changes(old: bytes, new: bytes) -> list[Edit]:
@@ -232,14 +271,34 @@ def _ways(data: bytes, deadline: float) -> Iterator[_Way]:
                     yield _Way(cost, info, first, place, offset, length)
 
 
+def _with_other_numbers(data: bytes) -> Iterator[_Way]:
+    """Every way to read the header if nothing was added to it, but numbers are wrong."""
+    for numbers in other_numbers(data):
+        shape = read_shape(numbers.part)
+        if shape is None:
+            continue
+        cost, first = _first_part(data[:FIRST_PART], shape, len(data))
+        cost += _cost(shape, numbers.part) + _NUMBER * numbers.wrong + numbers.cost
+        file_size, _, start = struct.unpack("<III", first[2:])
+        info = replace(shape, start=start, file_size=file_size)
+        if start <= len(data):
+            yield _Way(cost, info, first, FIRST_PART, second=numbers.part)
+
+
 def _cost(shape: Info, part: bytes) -> float:
     """How unusual it is what the second part of a header says."""
     stated, across, down = struct.unpack("<Iii", part[20:32])
     cost = _UNUSUAL * (stated != 0 and not 0 <= stated - shape.size <= MOST_PADDING)
     cost += _UNUSUAL * (max(abs(across), abs(down)) > 100_000)
-    cost += _UNUSUAL * (not shape.readable)
+    if not shape.readable:
+        # Compressed pixels hardly ever need exactly as much room as others.
+        cost += _NUMBER + _UNUSUAL if stated == shape.raw_size else _UNUSUAL
+    colours = len(shape.palette) // 4
+    cost += _UNUSUAL / 2 * (colours > (1 << shape.depth if 0 < shape.depth <= 8 else 0))
     cost += _UNUSUAL / 2 * (shape.palette_start != FIRST_PART + HEADER_SIZES[0])
     cost += _UNLIKELY * (max(shape.width, shape.height) > _LONG_SIDE)
+    sides = shape.width, shape.height
+    cost += _UNUSUAL / 2 * (max(sides) > _NARROW * min(sides))
     cost += _IMPOSSIBLE * (shape.width * shape.height > MAX_PIXELS)
     return float(cost)
 
@@ -263,7 +322,15 @@ def _corrected(first: bytes, shape: Info, length: int) -> tuple[float, bytes]:
     if not (0 <= gap <= _LARGEST_GAP and start + shape.size <= length):
         cost += _NUMBER
         start = shape.start
+        gap = 0
+    # Colours that the header does not know, or rows.
+    cost += _UNUSUAL / 2 * (gap != 0)
     end = start + shape.size
+    # The right deletion or number leaves nothing over, if there is no other damage.
+    cost += _LEFT_OVER * (length - end > MOST_PADDING)
+    if MOST_PADDING < file_size - end <= length - end:
+        rows = shape.readable and (file_size - end) % shape.stride == 0
+        cost += _NUMBER + _UNUSUAL / 2 if rows else 1.5
     if not end <= file_size <= length:
         cost += _NUMBER
         file_size = length if 0 <= length - end <= MOST_PADDING else min(end, _LARGEST)

@@ -102,7 +102,7 @@ result (`Sonuç`) is one of these:
 | KISMİ (partial) | Only a part of the picture opens or is in its place; the unsolved places are listed | 1 |
 | BAŞARISIZ (failed) | Nothing of the picture opens; no file is written | 3 |
 
-Most programs refuse a `KISMİ` PNG or GIF file, even if half of it is in order. So NeedFix writes
+Most programs refuse a `KISMİ` PNG, GIF or BMP file, even if half of it is in order. So NeedFix writes
 `<name>.preview.png` next to such a result: the part of the picture that opens, transparent
 elsewhere. It is only there to be looked at and is not the repaired file.
 

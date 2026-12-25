@@ -44,6 +44,8 @@ class Info:
     """Four bytes for each colour, or nothing."""
     readable: bool
     """Whether the pixels are not compressed."""
+    stated: int = 0
+    """The size of the pixels according to the header, which some programs leave out."""
 
     @property
     def stride(self) -> int:
@@ -51,9 +53,14 @@ class Info:
         return (self.width * self.depth + 31) // 32 * 4
 
     @property
-    def size(self) -> int:
-        """Bytes of all rows."""
+    def raw_size(self) -> int:
+        """Bytes of all rows without compression."""
         return self.stride * self.height
+
+    @property
+    def size(self) -> int:
+        """Bytes of the pixels in the file."""
+        return self.raw_size if self.readable else self.stated
 
     @property
     def end(self) -> int:
@@ -95,6 +102,7 @@ def read_shape(part: bytes) -> Info | None:
         FIRST_PART + begin,
         part[begin : begin + 4 * colours],
         compression in _DEPTHS,
+        int.from_bytes(part[20:24], "little"),
     )
 
 

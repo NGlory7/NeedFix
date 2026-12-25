@@ -5,7 +5,7 @@ reordered without recalculating anything.
 """
 
 import difflib
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -82,6 +82,15 @@ def rewrite(old: bytes, new: bytes, reason: str, evidence: Evidence) -> tuple[Ed
         elif b_end - b > common:
             edits.append(Edit.insert(a_end, new[b + common : b_end], reason, evidence))
     return tuple(edits)
+
+
+def untouched(numbers: Iterable[Edit], edits: Collection[Edit]) -> Iterator[Edit]:
+    """The replacements that no other edit touches. The others count from the file in which
+    they were already made."""
+    for edit in numbers:
+        begin, end = edit.offset, edit.offset + edit.length
+        if all(other.offset >= end or other.offset + other.length <= begin for other in edits):
+            yield edit
 
 
 def apply_edits(source: bytes, edits: Iterable[Edit]) -> bytes:

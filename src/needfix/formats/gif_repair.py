@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 
 from needfix import messages
 from needfix.deletions import Deletions
-from needfix.edits import Edit, Evidence, apply_edits
+from needfix.edits import Edit, Evidence, apply_edits, untouched
 from needfix.errors import NeedFixError
 from needfix.formats.base import MAX_PIXELS, Outcome, Region, RepairResult
 from needfix.formats.bitmap_puzzle import Document
@@ -34,6 +34,7 @@ from needfix.formats.gif import (
 from needfix.formats.gif_colours import Colours, junk_place
 from needfix.formats.gif_grid import Endings, Grid, grids, picture_size
 from needfix.formats.gif_lzw import Lzw
+from needfix.formats.gif_numbers import has_usual_flags, written_over
 from needfix.formats.gif_places import Places, search
 from needfix.formats.gif_puzzle import GifPuzzle, healthy_cells
 from needfix.formats.gif_view import decoded
@@ -177,6 +178,9 @@ class _Repair:
         self, data: bytes, deadline: float, jobs: int, given_up: Callable[[], bool] = never
     ) -> None:
         self._data, self._deadline, self._jobs = data, deadline, jobs
+        self._original = data
+        self._numbers_edits: tuple[Edit, ...] = ()
+        """Numbers that were written over. They are right in `_data`, but not in `_original`."""
         self._given_up = given_up
         self._pages: list[tuple[Picture, Grid | None, Deletions]] = []
         """Every picture that can be read, and what is deleted in it."""
@@ -202,22 +206,26 @@ class _Repair:
 
     def run(self) -> tuple[RepairResult, Document | None]:
         try:
-            if not self._find_healthy():
+            healthy = self._find_healthy()
+            if (not healthy or self._is_unusual()) and self._set_numbers_right():
+                healthy = self._find_healthy()
+            if not healthy:
                 self._repair()
         except _TimeIsUpError:
             # What was not looked at stays as it is.
             self._in_time = False
             left = len(self._data) - self._at
             self._unsolved.append(Region("unknown", self._at, left, False, None))
+        rest = tuple(edit for edit in self._edits if edit not in map(_edit_of, self._among))
         document = Document(
-            self._data,
-            tuple(edit for edit in self._edits if edit not in map(_edit_of, self._among)),
+            self._original,
+            (*rest, *untouched(self._numbers_edits, self._edits)),
             tuple(self._page(picture, way) for picture, way, _ in self._pages),
             tuple(deletions for _, _, deletions in self._pages),
             tuple(self._with_pages(colours) for colours in self._among),
         )
         edits = document.edits(document.solutions)
-        repaired = apply_edits(self._data, edits)
+        repaired = apply_edits(self._original, edits)
         # The pictures were looked at before, so only see whether their parts are in order.
         parts = blocks(repaired, lambda data, picture: True)
         pictures = [part.picture for part in parts if part.picture]
@@ -232,6 +240,41 @@ class _Repair:
             outcome, repaired, edits, tuple(self._unsolved), 0, 0, in_time=self._in_time
         )
         return result, document if self._pages else None
+
+    def _is_unusual(self) -> bool:
+        """Whether a picture that fills the screen, or is larger, does not begin at its corner,
+        or whether its flags say what they should not."""
+        for picture, _, _ in self._pages:
+            if not has_usual_flags(self._data[picture.offset + 9]):
+                return True
+            left, top = _numbers(self._data[picture.offset - 5 : picture.offset + 5])
+            size = picture.width, picture.height
+            for begin, length, screen in zip((left, top), size, self._screen, strict=True):
+                if screen and (length > screen or (begin and length == screen)):
+                    return True
+        return False
+
+    def _set_numbers_right(self) -> bool:
+        """Replace numbers that were written over, if there are any."""
+        now = time.monotonic()
+        limit = now + max(0.0, self._deadline - now) / 4
+
+        def still_time() -> None:
+            self._still_time()
+            if time.monotonic() > limit:
+                raise _TimeIsUpError
+
+        try:
+            self._numbers_edits = written_over(self._data, still_time)
+        except _TimeIsUpError:
+            self._still_time()  # only this search has to end
+            return False
+        if self._numbers_edits:
+            self._data = apply_edits(self._data, self._numbers_edits)
+            self._head = self._data[:SCREEN]
+            self._known.clear()
+            self._edits, self._pages = [], []
+        return bool(self._numbers_edits)
 
     def _with_pages(self, colours: Colours) -> Colours:
         palette = colours.palette()

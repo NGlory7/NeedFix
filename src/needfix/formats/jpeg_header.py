@@ -7,11 +7,9 @@ leave open is decided by trying to read the scan.
 
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from functools import cache
-from math import log
+from dataclasses import dataclass, replace
 
-from needfix.edits import Edit, Evidence, rewrite
+from needfix.edits import Edit, Evidence, apply_edits, rewrite, untouched
 from needfix.formats.base import Region
 from needfix.formats.jpeg import (
     FRAMES,
@@ -25,8 +23,7 @@ from needfix.formats.jpeg import (
     segments,
     tables_in,
 )
-from needfix.formats.jpeg_alarm import misfit_of_rows
-from needfix.formats.jpeg_scan import Layout, overview, unstuffed
+from needfix.formats.jpeg_numbers import rating, usual_quantisers, written_over
 from needfix.identify import SIGNATURES, FileType, Signature
 
 _LONGEST_JUNK = 64
@@ -38,8 +35,6 @@ _SOS, _DHT, _DQT, _APP0, _COM = 0xDA, 0xC4, 0xDB, 0xE0, 0xFE
 _OPTIONAL = frozenset({0, _COM, *range(0xE0, 0xF0)})
 """Segments that a picture can do without, and those that nobody knows."""
 _MOST_TRIED = 24
-_SAMPLE = 6000  # bytes of the scan that are read to try a header
-_LARGE_SAMPLE = 60_000
 _WRONG, _UNREADABLE = 1000.0, 1e6
 _COST_OF_A_BYTE = 0.5
 _BIGGEST_STEP = 11
@@ -48,13 +43,6 @@ _JFIF: Signature = (*b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01", *[None] * 6, 0, 0)
 _EXIF: Signature = SIGNATURES[FileType.JPEG][1]
 _NAMES = (b"JFIF", b"JFXX", b"AVI1")
 _TABLE_FIRST = b"\xff\xd8\xff\xdb"
-
-# The tables that the JPEG standard suggests, in the order in which files store them.
-_BRIGHTNESS = bytes.fromhex(
-    "100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933"
-    "383740485c4e404457453738506d51575f626768673e4d71797064785c656763"
-)
-_COLOUR = bytes.fromhex("1112121815182f1a1a2f63423842") + b"\x63" * 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,17 +64,6 @@ class _Way:
     data: bytes
     edits: tuple[Edit, ...]
     end: int
-
-
-@cache
-def _usual_quantisers() -> frozenset[bytes]:
-    """The tables that most programs calculate for the qualities from 1 to 100."""
-    tables = set()
-    for quality in range(1, 101):
-        scale = 5000 // quality if quality < 50 else 200 - 2 * quality
-        for table in (_BRIGHTNESS, _COLOUR):
-            tables.add(bytes(min(255, max(1, (step * scale + 50) // 100)) for step in table))
-    return frozenset(tables)
 
 
 def _parsed(data: bytes, open_end: bool) -> tuple[int, list[tuple[int, bytes]]] | None:
@@ -151,7 +128,7 @@ def _cost(found: Sequence[tuple[int, bytes]]) -> float:
 def _cost_of_quantiser(table: bytes) -> float:
     if len(table) > 64:  # numbers of two bytes
         table = bytes(min(255, int.from_bytes(table[i : i + 2])) for i in range(0, 128, 2))
-    if table in _usual_quantisers():
+    if table in usual_quantisers():
         return 0.0
     if 0 in table:
         return _WRONG
@@ -312,26 +289,7 @@ class _HeaderRepair:
             return 10 * _UNREADABLE
         if not frame.readable:
             return _UNREADABLE if not frame.progressive else 0.0
-        start = chosen[-1].end
-
-        layout = Layout(frame)
-        sample = self._data[start : start + _LARGE_SAMPLE]
-        if frame.interval:
-            # One part is enough to see whether the tables are right.
-            clean = unstuffed(sample, frame.interval, layout.units)
-            starts = [place for place in clean.starts if place < len(clean.data)]
-            view = overview(layout, clean.data, starts)
-            return 100.0 * sum(block < layout.kinds * layout.part for block in view.impossible)
-        raw = unstuffed(sample).data
-        rating = 100.0 * len(overview(layout, raw[:_SAMPLE]).impossible)
-        if rating < _WRONG:
-            view = overview(layout, raw)
-            rating += 100 * misfit_of_rows(view)
-            # The size of the picture says how many units the whole scan has to have.
-            share = len(raw) / max(1, len(self._data) - start)
-            units = len(view.values) / layout.kinds / min(1.0, share)
-            rating += _WRONG * abs(log(max(1.0, units) / layout.units))
-        return rating
+        return rating(frame, self._data, chosen[-1].end)
 
 
 def _label(inside: Sequence[Segment]) -> str:
@@ -409,6 +367,14 @@ def _table_first(raw: bytes) -> _Way | None:
 
 def repair_header(data: bytes, deadline: float) -> HeaderFix:
     """Repair everything in front of the scan until the deadline."""
+    now = time.monotonic()
+    limit = now + max(0.0, deadline - now) / 2
+    numbers = written_over(data, lambda: time.monotonic() > limit)
+    fix = _repaired(apply_edits(data, numbers) if numbers else data, deadline)
+    return replace(fix, edits=(*fix.edits, *untouched(numbers, fix.edits)))
+
+
+def _repaired(data: bytes, deadline: float) -> HeaderFix:
     found, start = segments(data)
     healthy = data.startswith(START) and found and all(segment.healthy for segment in found)
     if healthy and not _has_wrong_name(data):

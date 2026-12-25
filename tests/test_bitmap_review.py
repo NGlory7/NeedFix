@@ -249,13 +249,12 @@ def test_a_canvas_that_is_a_little_too_large_for_one_picture():
     assert repaired(GIF, canvas(original, 311, 97)).edits == ()
 
 
-def test_impossible_sizes_are_damage_and_no_reason_to_stop():
+def test_impossible_sizes_are_damage_and_set_right():
     original = animation(3, 200, 150)
     part = pictures(original)[1]
     damaged = original[: part.offset + 5] + b"\x30\x80\x29\x92" + original[part.offset + 9 :]
     result = repaired(GIF, damaged)
-    assert len(pictures(result.data)) >= 2
-    assert result.outcome is Outcome.PARTIAL
+    assert result.outcome is Outcome.OPENS and result.data == original
 
 
 def test_a_picture_far_outside_of_the_canvas():

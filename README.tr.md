@@ -99,7 +99,7 @@ Sonuç   : DOĞRULANDI, 4/4 sağlama toplamı tutuyor
 | KISMİ | Görselin yalnızca bir kısmı açılıyor ya da yerinde; çözülemeyen yerler listelenir | 1 |
 | BAŞARISIZ | Görselin hiçbir kısmı açılmıyor, dosya yazılmaz | 3 |
 
-Çoğu program, yarısı sağlam bile olsa, `KISMİ` bir PNG ya da GIF'i açmaz. Bu yüzden NeedFix böyle
+Çoğu program, yarısı sağlam bile olsa, `KISMİ` bir PNG, GIF ya da BMP'yi açmaz. Bu yüzden NeedFix böyle
 bir sonucun yanına `<ad>.preview.png` de yazar: resmin açılan bölümü, kalanı saydam. Bu yalnızca
 bakmak içindir, onarılmış dosya değildir.
 

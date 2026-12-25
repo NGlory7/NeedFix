@@ -262,11 +262,14 @@ def _bmp_clues(data: bytes) -> dict[str, bool]:
     file_size = number(2 + shift, 4) if shift >= 0 else 0
     # The other fields are small numbers that mean nothing without the second header.
     dib = header is not None or number(_DIB_OFFSET, 4) in (40, 108, 124)
+    planes, depth = number(26, 2) == 1, number(28, 2) in (1, 4, 8, 16, 24, 32)
+    # The size of the second header may be wrong. Then everything around it has to be right.
+    known = dib or (data.startswith(b"BM") and planes and depth and number(30, 4) <= 6)
     return {
         "DIB": dib,
-        "PLANES": header is not None or (dib and number(26, 2) == 1),
-        "DEPTH": header is not None or (dib and number(28, 2) in (1, 4, 8, 16, 24, 32)),
-        "SIZE": dib and file_size > 0 and abs(file_size - len(data)) <= 4096,
+        "PLANES": header is not None or (known and planes),
+        "DEPTH": header is not None or (known and depth),
+        "SIZE": known and file_size > 0 and abs(file_size - len(data)) <= 4096,
     }
 
 

@@ -22,8 +22,9 @@ def fixed(data, seconds=10):
 
 
 def same_picture(info, other):
-    """Everything but the size of the file, which nobody needs."""
-    return replace(info, file_size=0, palette=b"") == replace(other, file_size=0, palette=b"")
+    """Everything but the sizes of the file and of its pixels, which nobody needs."""
+    unused = {"file_size": 0, "stated": 0, "palette": b""}
+    return replace(info, **unused) == replace(other, **unused)
 
 
 @pytest.mark.parametrize("kind", HEALTHY)

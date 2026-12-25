@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from bitmaps import HEALTHY as HEALTHY_BMP
-from bitmaps import field
+from bitmaps import compressed, field
 from gifs import HEALTHY as HEALTHY_GIF
 from gifs import Frame, animation, gif, picture
 from PIL import Image
@@ -331,8 +331,7 @@ def test_a_picture_that_does_not_open(session_of, monkeypatch):
 
 
 def test_files_without_pages(session_of):
-    compressed = field(bmp_photo("P"), 30, 1)
-    session = session_of(FileType.BMP, compressed)
+    session = session_of(FileType.BMP, compressed())
     view = settled(session)
     assert view.phase in (Phase.OPENS, Phase.STUCK) and not view.can_guess and view.place is None
     session = session_of(FileType.GIF, b"GIF89a" + bytes(40))

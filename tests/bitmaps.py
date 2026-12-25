@@ -66,6 +66,22 @@ def sixteen_bits(width=61, height=40):
     return header + struct.pack("<III", 0xF800, 0x7E0, 0x1F) + pixels
 
 
+def compressed(width=61, height=40):
+    """Runs of equal pixels, as very few programs still write them."""
+    image = picture("P", width, height)
+    start, rows = 54 + 1024, []
+    for y in reversed(range(height)):
+        line, x = image.crop((0, y, width, y + 1)).tobytes(), 0
+        while x < width:
+            run = next((n for n in range(1, width - x) if line[x + n] != line[x]), width - x)
+            rows.append(bytes((run, line[x])))
+            x += run
+        rows.append(b"\0\0")
+    pixels = b"".join(rows) + b"\0\1"
+    colours = bmp("P", width, height)[54:start]
+    return header_of(start, width, height, 8, 1, len(pixels)) + colours + pixels
+
+
 def long_header(size, extra=b""):
     data = bmp()
     more = size - 40

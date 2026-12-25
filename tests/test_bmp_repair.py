@@ -195,9 +195,10 @@ def test_huge_sizes_are_refused():
 
 
 def test_compressed_files_only_get_their_header_repaired():
-    data = photo("P")
-    result = repaired(field(data, 30, 1))
-    assert not result.checked
+    data = photo("P")[:-5000]
+    size = int.from_bytes(data[34:38], "little") - 5000
+    result = repaired(field(field(field(data, 30, 1), 34, size), 2, len(data)))
+    assert not result.checked and result.data[30] == 1
 
 
 def test_no_way_deletes_more_than_there_is():
