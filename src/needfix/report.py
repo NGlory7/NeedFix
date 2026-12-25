@@ -107,7 +107,7 @@ _LEFT_OUT = ("damaged-chunk", "unreadable")
 
 
 def render_repaired(done: Repaired) -> str:
-    text = render_repair(done.file_type, done.signature, done.result, done.output)
+    text = render_repair(done.file_type, done.signature, done.result, done.output, done.preview)
     if done.extra:
         extra = done.extra
         text += "\n" + messages.extra_found(extra.suffix, extra.length, done.extra_output)
@@ -127,6 +127,8 @@ def render_entry(entry: Entry) -> str:
         text = messages.folder_healthy(done.file_type)
     else:
         text = messages.folder_repaired(done.file_type, done.result.outcome, done.output)
+    if done and done.preview:
+        text += messages.folder_preview(done.preview)
     if done and done.extra:
         text += messages.folder_extra(done.extra.suffix, done.extra_output)
     return f"{entry.name}: {text}"
@@ -161,11 +163,17 @@ def repaired_to_json(done: Repaired | None) -> dict[str, object]:
         "type": done.extra.suffix,
         "output": done.extra_output and str(done.extra_output),
     }
-    return {**repair_to_json(done.file_type, done.result, done.output), "extra": extra}
+    shown = done.preview and str(done.preview)
+    about = repair_to_json(done.file_type, done.result, done.output)
+    return {**about, "preview": shown, "extra": extra}
 
 
 def render_repair(
-    file_type: FileType, match: SignatureMatch, result: RepairResult, output: Path | None
+    file_type: FileType,
+    match: SignatureMatch,
+    result: RepairResult,
+    output: Path | None,
+    preview: Path | None = None,
 ) -> str:
     """Tell what was changed and how sure the result is."""
     lines = [messages.repair_type(file_type, match)]
@@ -202,6 +210,8 @@ def render_repair(
         lines.append(messages.repair_output(output))
     else:
         lines.append(messages.NO_CHANGE)
+    if preview:
+        lines.append(messages.preview_written(preview))
     if result.unsolved:
         # Such a JPEG file has the right number of blocks. So these places only look wrong.
         only_suspicious = result.outcome is Outcome.OPENS and not result.checks_total

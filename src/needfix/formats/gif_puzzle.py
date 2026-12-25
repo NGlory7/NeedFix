@@ -12,7 +12,7 @@ from needfix.formats.gif_grid import Cell, Endings, grids
 from needfix.formats.gif_lzw import Lzw
 from needfix.formats.gif_places import go_on, other_places, search
 from needfix.formats.gif_spans import Seen, Spans
-from needfix.formats.gif_view import in_order, roughness_of_rows, stored_rows
+from needfix.formats.gif_view import in_order, painted, roughness_of_rows, stored_rows
 
 _MOST_SHIFTS = 30
 _MOST_BEFORE = 3
@@ -104,17 +104,7 @@ class GifPuzzle:
     def image(self, deletions: Deletions, palette: bytes | None = None) -> Image.Image:
         """What cannot be decoded is transparent."""
         pixels, _ = self._decoded(deletions)
-        width, height = self.size
-        colours = (palette or self._picture.palette).ljust(768, b"\0")
-        image = Image.new("RGBA", (width, height))
-        for number, row in enumerate(stored_rows(self._picture)):
-            line = pixels[number * width : (number + 1) * width]
-            if not line:
-                break
-            part = Image.frombytes("P", (len(line), 1), line)
-            part.putpalette(colours[:768])
-            image.paste(part.convert("RGBA"), (0, row))
-        return image
+        return painted(pixels, self._picture, palette or self._picture.palette)
 
     def row_of(self, offset: int, deletions: Deletions) -> int:
         count = len(self._decoded(deletions, offset)[0])

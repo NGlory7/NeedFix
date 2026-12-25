@@ -5,6 +5,7 @@ import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from os.path import normcase
 from pathlib import Path
 
 from needfix import messages
@@ -13,13 +14,14 @@ from needfix.extra import Extra, find_extra
 from needfix.files import check_output, read_input, write_output
 from needfix.formats import Outcome, RepairResult, repair
 from needfix.identify import FileType, Identification, SignatureMatch, identify
+from needfix.preview import SHOWN, preview
 from needfix.waiting import waiting
 
 _SUFFIXES = {FileType.JPEG: ".jpg", FileType.GIF: ".gif", FileType.BMP: ".bmp"}
 """How the names of repaired files end. All others end with `.png`."""
 _GOOD = (Outcome.VERIFIED, Outcome.OPENS)
 _PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-_OUR_OWN = re.compile(r"\.(fixed\.(png|jpg|gif|bmp)|extra\.\w+|truth\.json)$")
+_OUR_OWN = re.compile(r"\.(fixed\.(png|jpg|gif|bmp)|preview\.png|extra\.\w+|truth\.json)$")
 """The names of files that this program writes."""
 
 
@@ -45,6 +47,8 @@ class Repaired:
     extra_output: Path | None
     stays: bool = False
     """Whether the output was there already and was not written again."""
+    preview: Path | None = None
+    """The part that opens, if other programs refuse the output."""
 
     @property
     def is_healthy(self) -> bool:
@@ -67,6 +71,10 @@ class Entry:
 
 def output_name(stem: str, file_type: FileType | None) -> str:
     return f"{stem}.fixed{_SUFFIXES.get(file_type or FileType.PNG, '.png')}"
+
+
+def preview_name(stem: str) -> str:
+    return f"{stem}.preview.png"
 
 
 def better_name(name: str, file_type: FileType | None) -> str | None:
@@ -96,6 +104,11 @@ def repair_file(
     file_type = options.file_type or found.likely
     if file_type is None:
         return None
+    shown = None if stays or file_type not in SHOWN else output.with_name(preview_name(stem))
+    if shown and normcase(shown) == normcase(output):
+        shown = None
+    if shown:
+        check_output(shown, source=source, force=options.force)
     with waiting(source.name, sys.stderr):
         result = repair(file_type, data, time.monotonic() + options.budget, options.jobs)
     if not (options.file_type or found.best) and result.outcome not in _GOOD:
@@ -107,13 +120,27 @@ def repair_file(
         check_output(extra_output, source=source, force=options.force)
     if stays and not extra:
         raise NeedFixError(messages.already_exists(output))
+    is_partial = result.outcome is Outcome.PARTIAL
     written = output if result.edits and result.outcome is not Outcome.FAILED else None
     if written and not stays:
         write_output(written, result.data, source=source, force=options.force)
+    # Without edits there is no output, but the file itself does not open either.
+    part = preview(file_type, result.data) if shown and is_partial else None
+    if shown and part:
+        write_output(shown, part, source=source, force=options.force)
     if extra and extra_output:
         write_output(extra_output, extra.data, source=source, force=options.force)
     match = next(c.signature for c in found.candidates if c.type is file_type)
-    return Repaired(file_type, match, result, written, extra, extra_output, bool(stays))
+    return Repaired(
+        file_type,
+        match,
+        result,
+        written,
+        extra,
+        extra_output,
+        bool(stays),
+        shown if part else None,
+    )
 
 
 def _hidden_outputs(output: Path, stem: str) -> bool:
@@ -159,7 +186,8 @@ def _entry(path: Path, target: Path, options: Options) -> Entry:
             return Entry(path.name)
         # The whole name is used, because a.png and a.dat may both be there, or come later.
         output = target / output_name(path.name, found.likely)
-        if output.exists() and not options.force:
+        shown = target / preview_name(path.name)
+        if (output.exists() or shown.exists()) and not options.force:
             if not options.extra or _hidden_outputs(output, path.name):
                 return Entry(path.name, is_done=True)
             try:

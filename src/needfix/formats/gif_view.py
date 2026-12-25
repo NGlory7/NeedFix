@@ -50,6 +50,20 @@ def decoded(data: bytes, picture: Picture, cells: Sequence[Cell], deletions: Del
     return b"".join(parts)
 
 
+def painted(pixels: bytes, picture: Picture, palette: bytes) -> Image.Image:
+    """The picture. The pixels at its end that are missing are transparent."""
+    width, colours = picture.width, palette.ljust(768, b"\0")[:768]
+    image = Image.new("RGBA", (width, picture.height))
+    for number, row in enumerate(stored_rows(picture)):
+        numbers = pixels[number * width : (number + 1) * width]
+        if not numbers:
+            break
+        part = Image.frombytes("P", (len(numbers), 1), numbers)
+        part.putpalette(colours)
+        image.paste(part.convert("RGBA"), (0, row))
+    return image
+
+
 def line(data: bytes) -> Image.Image:
     return Image.frombytes("L", (len(data), 1), data)
 

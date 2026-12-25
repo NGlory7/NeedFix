@@ -21,6 +21,9 @@ from needfix.errors import NeedFixError
 from needfix.extra import Extra, find_extra
 from needfix.files import MAX_INPUT_BYTES
 from needfix.formats import Outcome, RepairResult
+from needfix.identify import FileType
+from needfix.preview import preview
+from needfix.repairing import preview_name
 from needfix.session import StaleError
 from needfix.ui.desk import Desk, Job, OtherFileError
 
@@ -244,6 +247,26 @@ def create_app(desk: Desk, token: str) -> Flask:
         if found is None:
             abort(404)
         return Response(found.data, mimetype="application/octet-stream")
+
+    def shown() -> tuple[bytes | None, str | None]:
+        """The part that can be seen if other programs refuse the result, and a name for it."""
+        now = job()
+        result = now.session.output()
+        found = None
+        if result.outcome is Outcome.PARTIAL:
+            found = preview(FileType(now.session.kind.lower()), result.data)
+        return found, preview_name(Path(now.name).stem) if found else None
+
+    @app.get("/api/preview")
+    def about_preview() -> Response:
+        return jsonify(name=shown()[1])
+
+    @app.get("/api/preview/file")
+    def preview_file() -> Response:
+        found, _ = shown()
+        if found is None:
+            abort(404)
+        return Response(found, mimetype="image/png")
 
     def finished(now: Job) -> RepairResult:
         found = now.session.output()

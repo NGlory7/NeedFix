@@ -23,6 +23,7 @@ from needfix.repairing import (
     better_name,
     make_folder,
     output_name,
+    preview_name,
     repair_file,
     repair_folder,
 )
@@ -152,7 +153,8 @@ def _repair(args: argparse.Namespace) -> int:
     stem = args.output.stem if args.output else source.stem
     if args.report:
         check_output(args.report, source=source, force=args.force)
-        if output.resolve() == args.report.resolve():
+        shown = output.with_name(preview_name(stem))
+        if args.report.resolve() in (output.resolve(), shown.resolve()):
             raise NeedFixError(messages.SAME_OUTPUTS)
     done = repair_file(source, data, identification, output, stem, options)
     if done is None:

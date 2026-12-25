@@ -11,7 +11,7 @@ from PIL import Image
 
 from needfix import messages
 from needfix.errors import NeedFixError
-from needfix.formats.png import SIGNATURE
+from needfix.formats.png import SIGNATURE, analyze
 from needfix.formats.png_picture import Layout, unfilter
 from needfix.formats.png_stream import Header
 
@@ -20,6 +20,24 @@ _PIECE = 4096
 _MAX_FILTER = 4
 _MAX_WHOLE = 100_000_000
 """Unpacked bytes of a picture that cannot be painted in strips."""
+
+
+def picture_data(data: bytes) -> tuple[bytes, bytes]:
+    """The picture data of a file, and the chunks that change its colours."""
+    packed, others = [], []
+    for region in analyze(data).regions:
+        raw = data[region.offset : region.offset + region.length]
+        if region.label.startswith("IDAT"):
+            packed.append(raw[8:-4])
+        elif region.label in ("PLTE", "tRNS") and region.healthy:
+            others.append(raw)
+    return b"".join(packed), b"".join(others)
+
+
+def header_of(data: bytes) -> Header | None:
+    """The size and the kind of the picture in a file."""
+    found = next((r for r in analyze(data).regions if r.label == "IHDR"), None)
+    return Header.parse(data[found.offset + 8 : found.offset + 21]) if found else None
 
 
 class _Reader:

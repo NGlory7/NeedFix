@@ -20,7 +20,7 @@ from needfix.formats.png_many import TWIN_REACH, TWO_PIECES, ManyPieces, Task
 from needfix.formats.png_repair import Puzzle, repair_with_puzzle, repaired_so_far
 from needfix.formats.png_search import LENGTHS
 from needfix.formats.png_stream import Header, StreamCheck
-from needfix.painting import paint
+from needfix.painting import header_of, paint, picture_data
 from needfix.search import Step
 from needfix.session import (
     COMPLETE,
@@ -137,6 +137,10 @@ def _rows_in_file(data: bytes, header: Header, places: Sequence[int]) -> list[in
 # --- the session -------------------------------------------------------------
 
 
+def _header(result: RepairResult | None) -> Header | None:
+    return header_of(result.data) if result else None
+
+
 class PngSession(Session[_State]):
     """The repair of one PNG file."""
 
@@ -202,7 +206,7 @@ class PngSession(Session[_State]):
 
     def _describe(self, state: _State, version: int, undoable: bool) -> View:
         result, puzzle = state.result, state.puzzle
-        header = puzzle.problem.header if puzzle else self._header(result)
+        header = puzzle.problem.header if puzzle else _header(result)
         cuts = self._finished_cuts(state, header)
         surplus = sum(cut.length for cut in cuts)
         place = broken = broken_at = None
@@ -265,10 +269,10 @@ class PngSession(Session[_State]):
         with self._changed:
             state = self._state
         puzzle, result = state.puzzle, state.result
-        header = puzzle.problem.header if puzzle else self._header(result)
+        header = puzzle.problem.header if puzzle else _header(result)
         if header is None or result is None:
             raise BadActionError(messages.NO_PICTURE)
-        content, others = self._content(result.data)
+        content, others = picture_data(result.data)
         if puzzle:
             deletions = state.task.deletions
             if extra:
@@ -296,26 +300,6 @@ class PngSession(Session[_State]):
         if state.puzzle is None:
             return state.result
         return repaired_so_far(data, state.result, state.puzzle, state.task.deletions)
-
-    @staticmethod
-    def _content(data: bytes) -> tuple[bytes, bytes]:
-        """The picture data of a file, and the chunks that change its colours."""
-        packed, others = [], []
-        for region in analyze(data).regions:
-            raw = data[region.offset : region.offset + region.length]
-            if region.label.startswith("IDAT"):
-                packed.append(raw[8:-4])
-            elif region.label in ("PLTE", "tRNS") and region.healthy:
-                others.append(raw)
-        return b"".join(packed), b"".join(others)
-
-    @staticmethod
-    def _header(result: RepairResult | None) -> Header | None:
-        if result is None:
-            return None
-        regions = analyze(result.data).regions
-        found = next((r for r in regions if r.label == "IHDR"), None)
-        return Header.parse(result.data[found.offset + 8 : found.offset + 21]) if found else None
 
     def _finished_cuts(self, state: _State, header: Header | None) -> list[Cut]:
         """What was deleted outside of the chunk that is being worked on."""

@@ -37,6 +37,8 @@ GETS = [
     "/api/result",
     "/api/extra",
     "/api/extra/file",
+    "/api/preview",
+    "/api/preview/file",
 ]
 POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/turn", "/api/undo", "/api/save"]
 
@@ -492,6 +494,21 @@ def test_hidden_data_is_offered_after_saving(tmp_path):
         assert screen.get("/api/extra/file").data == hidden
     finally:
         screen.desk.clear()
+
+
+def test_the_visible_part_is_offered_if_the_result_does_not_open(screen, tmp_path):
+    screen.view()
+    assert screen.post("/api/save").get_json()["outcome"] == "partial"
+    assert screen.get("/api/preview").get_json() == {"name": "a.preview.png"}
+    with Image.open(io.BytesIO(screen.get("/api/preview/file").data)) as shown:
+        assert shown.convert("RGBA").getpixel((0, 0))[3] == 255
+    whole = Screen(png(), tmp_path)
+    try:
+        whole.view()
+        assert whole.get("/api/preview").get_json() == {"name": None}
+        assert whole.get("/api/preview/file").status_code == 404
+    finally:
+        whole.desk.clear()
 
 
 def test_nothing_is_offered_if_nothing_is_hidden(screen):

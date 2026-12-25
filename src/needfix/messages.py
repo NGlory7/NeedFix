@@ -239,7 +239,9 @@ UI_TEXTS = {
     "saved_partial": "Kaydedildi, ama resim doğrulanmadı: {path}",
     "saved_check": "Kaydedildi: {path}",
     "downloads": "İndirilenler klasörü, {name}",
-    "save_extra": "Onu da kaydet",
+    "save_extra": "Arkadaki veriyi kaydet",
+    "may_not_open": "Başka programlar bu dosyayı açmayabilir.",
+    "save_preview": "Görünen bölümü resim olarak kaydet",
     "another": "Başka dosya",
     "leave_unsaved": "Bu dosyayı henüz kaydetmedin.",
     "leave": "Kaydetmeden geç",
@@ -591,6 +593,14 @@ _SHORT_OUTCOMES = {
     Outcome.PARTIAL: "KISMİ",
     Outcome.FAILED: "BAŞARISIZ",
 }
+
+
+def preview_written(output: Path) -> str:
+    return f"Önizleme: {output} (yalnızca açılan bölüm, her programda açılır)"
+
+
+def folder_preview(output: Path) -> str:
+    return f"; açılan bölümü: {output.name}"
 
 
 def extra_on_page(suffix: str) -> str:

@@ -182,7 +182,7 @@ Sonuç   : DOĞRULANDI, 12/12 parçanın CRC'si tutuyor
 Çıktı   : bozuk.fixed.png
 ```
 
-Çıktı adı verilmezse `<ad>.fixed.<doğru uzantı>` kullanılır. Var olan dosyanın üzerine yalnızca `--force` ile yazılır, girdinin üzerine hiçbir koşulda yazılmaz. KISMİ sonuçta da dosya yazılır ve durum açıkça belirtilir.
+Çıktı adı verilmezse `<ad>.fixed.<doğru uzantı>` kullanılır. Var olan dosyanın üzerine yalnızca `--force` ile yazılır, girdinin üzerine hiçbir koşulda yazılmaz. KISMİ sonuçta da dosya yazılır ve durum açıkça belirtilir. Öteki programlar böyle bir PNG ya da GIF'i çoğunlukla açmaz; bu yüzden açılan bölüm `<ad>.preview.png` olarak da yazılır (denenen 50 dosyanın 50'sinde açıldı).
 
 **Klasör:** Alt klasörlere girilmez. `*.fixed.*` ve `*.extra.*` adlı dosyalar atlanır; çıktısı zaten olan dosya `--force` olmadan yeniden onarılmaz. Bir dosyadaki sorun ötekileri durdurmaz. Sonucun adında dosyanın bütün adı durur (`a.png.fixed.png`), böylece iki dosya aynı çıktıyı paylaşmaz. Rapor, bu klasörlerde yalnızca `.json` adıyla yazılabilir ve bir resmin yerini alamaz.
 
@@ -229,6 +229,7 @@ Uygulama sırasında öğrenilenler:
 src/needfix/
   cli.py            komutlar, kullanıcıya görünen metinler
   identify.py       bulanık imza + yapı izleri
+  preview.py        KISMİ sonucun açılan bölümü
   edits.py          düzenleme listesi ve uygulanması
   candidates.py     formattan bağımsız şüpheli bölge bulma
   search.py         birleşim ve pencere araması, süre bütçesi

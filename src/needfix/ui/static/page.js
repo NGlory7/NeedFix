@@ -126,11 +126,21 @@ async function save(force) {
     const text = say(outcome === "verified" ? "saved" : checked, { path });
     note(text);
     // The file is saved, so nothing that goes wrong from here on is worth a word.
-    const extra = await ask("/api/extra").then((a) => a.json()).catch(() => null);
-    if (extra?.text) {
-      const take = () => fetchFile("/api/extra/file", extra.name).catch(() => note(texts.lost));
-      note(text + ". " + extra.text, button(texts.save_extra, "", take));
+    const about = (path) => ask(path).then((a) => a.json()).catch(() => null);
+    const told = [text + "."];
+    const offers = [];
+    const offer = (words, label, path, name) => {
+      const take = () => fetchFile(path, name).catch(() => note(texts.lost));
+      told.push(words);
+      offers.push(button(label, "", take));
+      note(told.join(" "), ...offers);
+    };
+    const part = outcome === "partial" ? await about("/api/preview") : null;
+    if (part?.name) {
+      offer(texts.may_not_open, texts.save_preview, "/api/preview/file", part.name);
     }
+    const extra = await about("/api/extra");
+    if (extra?.text) offer(extra.text, texts.save_extra, "/api/extra/file", extra.name);
   } catch (error) {
     if (error.reason !== "exists") {
       note(error instanceof Refused ? error.message : texts.lost);
