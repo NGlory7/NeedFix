@@ -54,13 +54,30 @@ at its extension, even when its header is damaged:
 ```
 > needfix identify bozuk
 Tür   : PNG
+Kanıt : güçlü
 İmza  : 8/8, araya 3 çöp bayt girmiş
 İzler : IHDR, IDAT, IEND
+Önerilen ad : bozuk.png
 ```
 
 It says that the signature is complete once 3 junk bytes are skipped, and lists
-the structures found in the rest of the file. The exit code is 0 when the type
+the structures found in the rest of the file. A better name is suggested if the
+extension is missing or belongs to another type. The exit code is 0 when the type
 is recognised, 3 when it is not, and 2 when the file cannot be read.
+
+If the beginning of a file is gone, its end or its inner structure often still tells what it
+was before the damage:
+
+```
+> needfix identify bozuk
+Tür   : kesin değil; bozulmadan önce büyük olasılıkla PNG'ydi
+İzler : IEND
+Not   : dosyanın başı yok ya da çok bozuk, onarılamayabilir
+Önerilen ad : bozuk.png
+```
+
+`repair` tries such a file as well, but only keeps a result that opens. Archives, documents and
+text are named as what they are. A BMP without its header leaves no traces.
 
 `needfix repair FILE` repairs a PNG, JPEG, GIF or BMP file and writes the result to a new
 file:

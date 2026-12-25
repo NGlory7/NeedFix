@@ -16,10 +16,11 @@ from needfix.corrupt import CorruptionOptions, corrupt
 from needfix.errors import NeedFixError
 from needfix.files import check_output, read_input, write_output
 from needfix.formats import Outcome
-from needfix.identify import FileType, Identification, identify
+from needfix.identify import FileType, identify
 from needfix.repairing import (
     Entry,
     Options,
+    better_name,
     make_folder,
     output_name,
     repair_file,
@@ -54,7 +55,7 @@ _REPAIR_EXIT_CODES = {
 
 def _identify(args: argparse.Namespace) -> int:
     result = identify(read_input(args.file))
-    print(messages.identification(result))
+    print(messages.identification(result, better_name(args.file.name, result.likely)))
     return EXIT_UNRECOGNISED if result.best is None else EXIT_OK
 
 
@@ -137,10 +138,6 @@ def _check_budget(seconds: float) -> None:
         raise NeedFixError(messages.BAD_BUDGET)
 
 
-def _type_of(identification: Identification) -> FileType | None:
-    return identification.best.type if identification.best else None
-
-
 def _repair(args: argparse.Namespace) -> int:
     source: Path = args.file
     _check_budget(args.budget)
@@ -150,7 +147,7 @@ def _repair(args: argparse.Namespace) -> int:
         return _repair_folder(source, args, options)
     data = read_input(source)
     identification = identify(data)
-    file_type = args.type or _type_of(identification)
+    file_type = args.type or identification.likely
     output: Path = args.output or source.with_name(output_name(source.stem, file_type))
     stem = args.output.stem if args.output else source.stem
     if args.report:
@@ -214,7 +211,7 @@ def _ui(args: argparse.Namespace) -> int:
     file_type = None
     if source:
         identification = identify(data)
-        file_type = _type_of(identification)
+        file_type = identification.likely
         output: Path = args.output or source.with_name(output_name(source.stem, file_type))
         # Whether another file may be overwritten is asked on the page.
         check_output(output, source=source, force=True)
@@ -230,7 +227,7 @@ def _ui(args: argparse.Namespace) -> int:
     def open_dropped(name: str, content: bytes) -> Job:
         if not content:
             raise NeedFixError(messages.DROPPED_EMPTY)
-        found = _type_of(identify(content))
+        found = identify(content).likely
         if found is None:
             raise NeedFixError(messages.DROPPED_UNKNOWN)
         session = open_session(found, content, args.budget, args.jobs)

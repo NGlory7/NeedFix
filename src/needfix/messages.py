@@ -6,7 +6,7 @@ from statistics import median
 
 from needfix.candidates import RepeatHint
 from needfix.formats.base import Outcome, Region
-from needfix.identify import FileType, Identification, SignatureMatch
+from needfix.identify import Candidate, FileType, Identification, SignatureMatch
 
 DESCRIPTION = "Bozuk görsel dosyalarının türünü tanır, hasarın yerini bulur ve onarır."
 COMMAND_HELP = "çalıştırılacak komut"
@@ -403,17 +403,40 @@ def signature(match: SignatureMatch) -> str:
     return ", ".join(parts)
 
 
-def identification(result: Identification) -> str:
+_WAS = {
+    FileType.PNG: "PNG'ydi",
+    FileType.JPEG: "JPEG'di",
+    FileType.GIF: "GIF'ti",
+    FileType.BMP: "BMP'ydi",
+}
+
+
+def identification(result: Identification, better_name: str | None = None) -> str:
+    """The type and what speaks for it. The better name has the right extension."""
+    name = f"\nÖnerilen ad : {better_name}" if better_name else ""
     if result.container:
         return f"Tür    : tanınmadı\nBenzer : {result.container} dosyası, içinde bir görsel var"
+    if result.other:
+        what = _EXTRAS.get(result.other, f"{result.other} dosyası")
+        return f"Tür    : tanınmadı, onarılabilecek bir resim değil\nBenzer : {what}"
+    if result.guess:
+        return (
+            f"Tür   : kesin değil; bozulmadan önce büyük olasılıkla {_WAS[result.guess.type]}\n"
+            f"İzler : {', '.join(result.guess.clues)}\n"
+            f"Not   : dosyanın başı yok ya da çok bozuk, onarılamayabilir{name}"
+        )
     if result.best is None:
-        closest = result.candidates[0]
-        return f"Tür      : tanınmadı\nEn yakın : {closest.type.name} (%{closest.score * 100:.0f})"
+        return "Tür   : tanınmadı, bilinen hiçbir resim türünün izi yok"
     return (
         f"Tür   : {result.best.type.name}\n"
+        f"Kanıt : {_strength(result.best)}\n"
         f"İmza  : {signature(result.best.signature)}\n"
-        f"İzler : {', '.join(result.best.clues) or 'yok'}"
+        f"İzler : {', '.join(result.best.clues) or 'yok'}{name}"
     )
+
+
+def _strength(found: Candidate) -> str:
+    return "çok güçlü" if found.is_whole else "güçlü" if found.score >= 0.6 else "orta"
 
 
 def corrupted(output: Path, truth: Path, insertions: int, junk: int, changed: int) -> str:

@@ -2,8 +2,10 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+
+from needfix.extra import is_text, known_file
 
 
 class FileType(StrEnum):
@@ -124,6 +126,8 @@ class Candidate:
     score: float
     signature: SignatureMatch
     clues: tuple[str, ...]
+    is_whole: bool = False
+    """Whether the signature is as it should be, and nothing of the structure is missing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +140,17 @@ class Identification:
     best: Candidate | None
     candidates: tuple[Candidate, ...]
     container: str | None = None
+    guess: Candidate | None = None
+    """If there is no best one: what the file probably was, by what is left of it. Its clues
+    are not where they should be."""
+    other: str | None = None
+    """What the file is instead, if it begins like something else that is known."""
+
+    @property
+    def likely(self) -> FileType | None:
+        """The type that is worth a repair."""
+        found = self.best or self.guess
+        return found.type if found else None
 
 
 # A bare chunk name proves nothing: text about PNG files contains it too. Ask for
@@ -157,6 +172,15 @@ _PNG_EARLY = re.compile(
 )
 _JPEG_EARLY = re.compile(b"|".join(p.pattern for p in (_DQT, _SOF, _DHT)), re.DOTALL)
 _GIF_EARLY = re.compile(rb"\x21\xf9\x04....\x00\x2c|\x21\xff\x0bNETSCAPE", re.DOTALL)
+
+_LENGTHS = (255, 254)
+_FEWEST_BLOCKS = 4
+_GIF_END = b"\x00\x3b"
+_LONGEST_PALETTE = 768
+_PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
+_END_WINDOW = 76
+_TEXT_WINDOW = 4096
+_FEWEST_JPEG_CLUES = 3
 
 # Size of the second header, width, height, planes and depth. Junk of up to 20 bytes
 # may sit in between.
@@ -189,10 +213,30 @@ def _jpeg_clues(data: bytes) -> dict[str, bool]:
     }
 
 
+def _has_gif_blocks(data: bytes) -> bool:
+    """Whether blocks of the same length follow each other from near the beginning on.
+
+    Every one has its length in front. Some tables look like that as well, so the end of the
+    file has to be right, too."""
+    if _GIF_END not in data[-64:]:
+        return False
+    for length in _LENGTHS:
+        for start in range(min(len(data), _GIF_ANCHOR_WINDOW + _LONGEST_PALETTE)):
+            if data[start] != length:
+                continue
+            places = range(start, start + _FEWEST_BLOCKS * (length + 1), length + 1)
+            if places[-1] >= len(data) or any(data[place] != length for place in places):
+                continue
+            # In a table something may come back as regularly, but then so does what follows it.
+            if len({data[place + 1 : place + 9] for place in places}) == _FEWEST_BLOCKS:
+                return True
+    return False
+
+
 def _gif_clues(data: bytes) -> dict[str, bool]:
     return {
-        "BLOCK": _GIF_BLOCK.search(data, 0, 2048) is not None,
-        "TRAILER": b"\x00\x3b" in data[-64:],
+        "BLOCK": _GIF_BLOCK.search(data, 0, 2048) is not None or _has_gif_blocks(data),
+        "TRAILER": _GIF_END in data[-64:],
     }
 
 
@@ -235,8 +279,10 @@ def _starts_like(data: bytes, file_type: FileType) -> bool:
             # The first picture usually repeats the size given in the header.
             size = data[6:10]
             picture = b"\x2c\0\0\0\0" + size
-            return _GIF_EARLY.search(data, 0, _GIF_ANCHOR_WINDOW) is not None or (
-                any(size) and picture in data[:_GIF_ANCHOR_WINDOW]
+            return (
+                _GIF_EARLY.search(data, 0, _GIF_ANCHOR_WINDOW) is not None
+                or (any(size) and picture in data[:_GIF_ANCHOR_WINDOW])
+                or _has_gif_blocks(data)
             )
         case FileType.BMP:
             return True  # all of its clues are early
@@ -262,7 +308,8 @@ def _candidate(data: bytes, file_type: FileType) -> Candidate:
     if strength >= _ANCHOR_STRENGTH or _starts_like(data, file_type):
         found = tuple(name for name, present in clues.items() if present)
     score = _SIGNATURE_WEIGHT * strength + _CLUE_WEIGHT * len(found) / len(clues)
-    return Candidate(file_type, score, signature, found)
+    whole = not signature.changed and not signature.inserted and len(found) == len(clues)
+    return Candidate(file_type, score, signature, found, whole)
 
 
 def identify(data: bytes) -> Identification:
@@ -281,4 +328,33 @@ def identify(data: bytes) -> Identification:
         container = None
     if container:
         best = None
-    return Identification(best, tuple(candidates), container)
+    if best or container:
+        return Identification(best, tuple(candidates), container)
+    other = _other(data)
+    guess = None if other else _guess(data)
+    return Identification(None, tuple(candidates), None, guess, other)
+
+
+def _other(data: bytes) -> str | None:
+    """A kind of file that is no picture."""
+    known = known_file(data)
+    if known and known[0] == 0:
+        return known[1]
+    # The window may end within a letter.
+    windows = range(_TEXT_WINDOW, _TEXT_WINDOW - 4, -1)
+    return _container(data) or ("txt" if any(is_text(data[:end]) for end in windows) else None)
+
+
+def _guess(data: bytes) -> Candidate | None:
+    """What the file was before its beginning got lost."""
+    if _INTACT_IMAGE.search(data, 1):  # a whole picture within something else
+        return None
+    png, jpeg = (
+        tuple(name for name, there in clues(data).items() if there)
+        for clues in (_png_clues, _jpeg_clues)
+    )
+    if _PNG_END in data[-_END_WINDOW:] or {"IDAT", "IEND"} <= set(png):
+        return replace(_candidate(data, FileType.PNG), clues=png)
+    if len(jpeg) >= _FEWEST_JPEG_CLUES and "SOS" in jpeg:
+        return replace(_candidate(data, FileType.JPEG), clues=jpeg)
+    return None

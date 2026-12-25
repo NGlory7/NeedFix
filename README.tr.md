@@ -53,13 +53,31 @@ başlıkları bozuk olsa bile tanır:
 ```
 > needfix identify bozuk
 Tür   : PNG
+Kanıt : güçlü
 İmza  : 8/8, araya 3 çöp bayt girmiş
 İzler : IHDR, IDAT, IEND
+Önerilen ad : bozuk.png
 ```
 
 Araya giren 3 çöp bayt atlanınca imza tamdır; son satır dosyanın geri kalanında
 bulunan yapıları listeler. Çıkış kodu tür tanınırsa 0, tanınmazsa 3, dosya
 okunamazsa 2 olur.
+
+Uzantı yoksa ya da başka bir türe aitse doğru uzantılı bir ad da önerilir.
+
+Dosyanın başı tamamen gitmişse, sonu ya da iç yapısı çoğu zaman bozulmadan önce ne olduğunu yine
+de söyler:
+
+```
+> needfix identify bozuk
+Tür   : kesin değil; bozulmadan önce büyük olasılıkla PNG'ydi
+İzler : IEND
+Not   : dosyanın başı yok ya da çok bozuk, onarılamayabilir
+Önerilen ad : bozuk.png
+```
+
+`repair` böyle bir dosyayı da dener, ama sonucu yalnızca açılıyorsa yazar. Arşiv, belge ve düz
+metin dosyaları kendi adlarıyla söylenir. Başlığı kalmamış bir BMP ise hiç iz bırakmaz.
 
 `needfix repair DOSYA`, bir PNG, JPEG, GIF veya BMP dosyasını onarır ve sonucu yeni bir dosyaya
 yazar:

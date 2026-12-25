@@ -17,6 +17,8 @@ from needfix.waiting import waiting
 
 _SUFFIXES = {FileType.JPEG: ".jpg", FileType.GIF: ".gif", FileType.BMP: ".bmp"}
 """How the names of repaired files end. All others end with `.png`."""
+_GOOD = (Outcome.VERIFIED, Outcome.OPENS)
+_PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}
 _OUR_OWN = re.compile(r"\.(fixed\.(png|jpg|gif|bmp)|extra\.\w+|truth\.json)$")
 """The names of files that this program writes."""
 
@@ -46,8 +48,7 @@ class Repaired:
 
     @property
     def is_healthy(self) -> bool:
-        good = self.result.outcome in (Outcome.VERIFIED, Outcome.OPENS)
-        return good and not self.result.edits
+        return self.result.outcome in _GOOD and not self.result.edits
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,19 @@ def output_name(stem: str, file_type: FileType | None) -> str:
     return f"{stem}.fixed{_SUFFIXES.get(file_type or FileType.PNG, '.png')}"
 
 
+def better_name(name: str, file_type: FileType | None) -> str | None:
+    """The name with the extension that fits to the type, or None if it has it already."""
+    if file_type is None:
+        return None
+    right = _SUFFIXES.get(file_type, ".png")
+    path = Path(name)
+    now = path.suffix.lower()
+    if now == right or (now == ".jpeg" and file_type is FileType.JPEG):
+        return None
+    # An extension of another picture is wrong, and any other one may belong to the name.
+    return path.stem + right if now in _PICTURE_SUFFIXES else name + right
+
+
 def repair_file(
     source: Path, data: bytes, found: Identification, output: Path, stem: str, options: Options
 ) -> Repaired | None:
@@ -79,11 +93,13 @@ def repair_file(
     hidden = _hidden_outputs(output, stem)
     stays = output.is_file() and options.extra and not options.force and not hidden
     check_output(output, source=source, force=options.force or stays)
-    file_type = options.file_type or (found.best.type if found.best else None)
+    file_type = options.file_type or found.likely
     if file_type is None:
         return None
     with waiting(source.name, sys.stderr):
         result = repair(file_type, data, time.monotonic() + options.budget, options.jobs)
+    if not (options.file_type or found.best) and result.outcome not in _GOOD:
+        return None  # it was only a guess
     extra = find_extra(data, result.edits)
     extra_output = None
     if extra and options.extra:
@@ -139,10 +155,10 @@ def _entry(path: Path, target: Path, options: Options) -> Entry:
     try:
         data = read_input(path)
         found = identify(data)
-        if found.best is None:
+        if found.likely is None:
             return Entry(path.name)
         # The whole name is used, because a.png and a.dat may both be there, or come later.
-        output = target / output_name(path.name, found.best.type)
+        output = target / output_name(path.name, found.likely)
         if output.exists() and not options.force:
             if not options.extra or _hidden_outputs(output, path.name):
                 return Entry(path.name, is_done=True)

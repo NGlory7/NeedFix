@@ -125,7 +125,9 @@ Kullanım ve dosya hataları 2 döndürür. JPEG, GIF ve BMP genel bir sağlama 
 1. **Bulanık imza:** Dosyanın başı, araya bayt girmiş veya bayt değişmiş olabileceği varsayılarak bilinen imzalarla hizalanır.
 2. **Yapı izleri:** Dosyanın tamamında formata özgü işaretler aranır (PNG'de `IHDR`/`IDAT`/`IEND`, JPEG'de `JFIF`/`Exif` ve tablo işaretleri, GIF'te blok yapısı, BMP'de başlık alanlarının tutarlılığı). Başlık tamamen yok olsa bile bu izler tür tanımayı sağlar.
 
-Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın adayları gösterir. Kullanıcı `--type` ile türü zorlayabilir.
+Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der. Dosya bilinen başka bir türse (ZIP, PDF, düz metin...) onu söyler. Kullanıcı `--type` ile türü zorlayabilir.
+
+Başı kalmamış dosyada "bozulmadan önce neydi" sorusuna, sondaki ve içerideki izlerden bir tahmin verilir (PNG'nin bitiş parçası, JPEG'in tabloları; GIF'te eşit uzunluklu bloklar ve doğru bitiş tanımaya yeter). Tahmin tanıma sayılmaz: `identify` yine 3 döndürür, `repair` dener ama yalnızca açılan sonucu yazar (kullanıcının 2026-12-25'teki isteğiyle eklendi; resim olmayan 3.251 dosyada yanlış alarm yok).
 
 ### PNG
 
