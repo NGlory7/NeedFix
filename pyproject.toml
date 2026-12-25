@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "NGlory7" }]
-keywords = ["ctf", "forensics", "file-repair", "png"]
+keywords = ["ctf", "forensics", "file-repair", "png", "jpeg", "gif", "bmp"]
 classifiers = [
   "Environment :: Console",
   "Natural Language :: Turkish",
@@ -29,6 +29,7 @@ needfix = "needfix.cli:main"
 
 [project.urls]
 Repository = "https://github.com/NGlory7/NeedFix"
+Changelog = "https://github.com/NGlory7/NeedFix/blob/main/CHANGELOG.md"
 
 [tool.hatch.version]
 path = "src/needfix/__init__.py"
