@@ -1,5 +1,6 @@
 import multiprocessing
 import os
+import threading
 import time
 
 import pytest
@@ -70,3 +71,19 @@ def test_lost_tasks_are_reported_only_before_the_end(capfd):
     team.close()
     lose_a_task()
     assert capfd.readouterr().err == ""
+
+
+def _large(_, size):
+    return bytes(size)
+
+
+def test_closing_while_results_are_sent():
+    """The pool must not wait for the rest of a result whose sender was ended."""
+    for number in range(12):
+        team = Team(_large, None, 2)
+        next(team.map([20_000_000] * 4, go_on))
+        time.sleep(number / 400)
+        closing = threading.Thread(target=team.close, daemon=True)
+        closing.start()
+        closing.join(20)
+        assert not closing.is_alive()

@@ -37,6 +37,11 @@ def end_pool(pool: ProcessPoolExecutor) -> None:
     processes: dict[int, multiprocessing.Process] = getattr(pool, "_processes", None) or {}
     for process in list(processes.values()):
         process.terminate()
+    # One of them may have been sending a result. As long as this process could send something
+    # itself, the pool waits for the rest of it for ever.
+    results: Any = getattr(pool, "_result_queue", None)
+    if writer := getattr(results, "_writer", None):
+        writer.close()
     pool.shutdown(cancel_futures=True)
 
 

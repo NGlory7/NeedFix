@@ -38,6 +38,7 @@ include = ["src", "tests", "tools", "README.md", "README.tr.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 300
 pythonpath = ["tests"]
 
 [tool.mypy]
