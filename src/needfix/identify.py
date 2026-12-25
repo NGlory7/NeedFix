@@ -181,6 +181,15 @@ _PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 _END_WINDOW = 76
 _TEXT_WINDOW = 4096
 _FEWEST_JPEG_CLUES = 3
+_JPEG_TABLES = {"DQT": _DQT, "SOF": _SOF, "DHT": _DHT}
+_JPEG_PARTS = re.compile(
+    b"|".join(
+        b"(?P<%s>%s)" % (name.encode(), part.pattern)
+        for name, part in {**_JPEG_TABLES, "SOS": _SOS}.items()
+    ),
+    re.DOTALL,
+)
+_TABLES_WINDOW = 4096
 
 # Size of the second header, width, height, planes and depth. Junk of up to 20 bytes
 # may sit in between.
@@ -193,6 +202,7 @@ _INTACT_IMAGE = re.compile(
     rb"|BM.{12}[\x28\x6c\x7c]\0\0\0.{8}\x01\0[\x01\x04\x08\x10\x18\x20]\0",
     re.DOTALL,
 )
+_JPEG_START = b"\xff\xd8"
 
 
 def _png_clues(data: bytes) -> dict[str, bool]:
@@ -288,6 +298,25 @@ def _starts_like(data: bytes, file_type: FileType) -> bool:
             return True  # all of its clues are early
 
 
+def _holds_picture(data: bytes) -> bool:
+    """Whether a whole picture begins somewhere behind the start."""
+    return any(
+        not found[0].startswith(_JPEG_START) or _is_jpeg_start(data, found.start())
+        for found in _INTACT_IMAGE.finditer(data, 1)
+    )
+
+
+def _is_jpeg_start(data: bytes, offset: int) -> bool:
+    """Whether the first segment of a JPEG file is followed by another one.
+
+    The first bytes alone are so few that packed data of some megabytes contains them by
+    chance."""
+    segment = offset + len(_JPEG_START)
+    length = int.from_bytes(data[segment + 2 : segment + 4])
+    following = data[segment + 2 + length : segment + 4 + length]
+    return length >= 2 and len(following) == 2 and following[0] == 0xFF and following[1] >= 0xC0
+
+
 def _container(data: bytes) -> str | None:
     return next((name for start, name in _CONTAINERS.items() if data.startswith(start)), None)
 
@@ -321,7 +350,7 @@ def identify(data: bytes) -> Identification:
     )
     best = candidates[0] if candidates[0].score >= _THRESHOLD else None
     container = _container(data)
-    if container is None or not _INTACT_IMAGE.search(data, 1):
+    if container is None or not _holds_picture(data):
         container = None
     elif best and best.signature.inserted == 0 and _strength(best.signature) >= _ANCHOR_STRENGTH:
         # The image itself starts here, only its first bytes are disguised.
@@ -345,16 +374,29 @@ def _other(data: bytes) -> str | None:
     return _container(data) or ("txt" if any(is_text(data[:end]) for end in windows) else None)
 
 
+def _jpeg_traces(data: bytes) -> tuple[str, ...]:
+    """The clues of a JPEG file, if they stand together: its tables are right in front of the
+    picture data. In a large file of another type they come up as well, but anywhere."""
+    end = ("EOI",) if _jpeg_clues(data)["EOI"] else ()
+    places: dict[str | None, int] = {}
+    for part in _JPEG_PARTS.finditer(data):
+        places[part.lastgroup] = part.start()
+        if part.lastgroup == "SOS":
+            first = part.start() - _TABLES_WINDOW
+            tables = (name for name in _JPEG_TABLES if places.get(name, -1) >= max(0, first))
+            traces = (*tables, "SOS", *end)
+            if len(traces) >= _FEWEST_JPEG_CLUES:
+                return traces
+    return ()
+
+
 def _guess(data: bytes) -> Candidate | None:
     """What the file was before its beginning got lost."""
-    if _INTACT_IMAGE.search(data, 1):  # a whole picture within something else
+    if _holds_picture(data):  # within something else
         return None
-    png, jpeg = (
-        tuple(name for name, there in clues(data).items() if there)
-        for clues in (_png_clues, _jpeg_clues)
-    )
+    png = tuple(name for name, there in _png_clues(data).items() if there)
     if _PNG_END in data[-_END_WINDOW:] or {"IDAT", "IEND"} <= set(png):
         return replace(_candidate(data, FileType.PNG), clues=png)
-    if len(jpeg) >= _FEWEST_JPEG_CLUES and "SOS" in jpeg:
+    if jpeg := _jpeg_traces(data):
         return replace(_candidate(data, FileType.JPEG), clues=jpeg)
     return None

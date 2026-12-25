@@ -64,6 +64,42 @@ def test_only_the_end_of_a_png_is_left(tmp_path, capsys):
     assert code == 3 and [path.name for path in tmp_path.iterdir()] == ["bozuk"]
 
 
+@pytest.mark.parametrize("marker", [0xDB, 0xE0, 0xE1, 0xEF])
+def test_the_first_bytes_of_a_jpeg_come_up_by_chance(marker):
+    """In packed data of some megabytes they do so now and then. No picture begins there."""
+    data = bytearray(photo()[80:])
+    data[5000:5004] = bytes([0xFF, 0xD8, 0xFF, marker])
+    found = identify(bytes(data))
+    assert found.guess and found.guess.type is FileType.PNG
+
+
+@pytest.mark.parametrize("skip", [0, 18])
+def test_a_whole_jpeg_in_another_file_is_no_guess(skip):
+    """With and without the JFIF part, which the tables follow."""
+    inside = jpeg_photo(80, 60)
+    inside = inside[:2] + inside[2 + skip :]
+    assert inside[2:4] == (b"\xff\xdb" if skip else b"\xff\xe0")
+    found = identify(NOISE[:3000] + inside + NOISE[3000:])
+    assert found.best is None and found.guess is None
+
+
+def test_only_the_tables_of_a_jpeg_are_left():
+    found = identify(NOISE[:3000] + jpeg_photo(320, 240)[20:])
+    assert found.best is None and found.guess and found.guess.type is FileType.JPEG
+
+
+def test_tables_far_away_from_each_other_are_no_jpeg():
+    """In a JPEG file they stand right in front of the picture data; in a large font anywhere."""
+    data = bytearray(random.Random(2).randbytes(60_000))
+    for place, table in (
+        (2000, b"\xff\xc4\0\x1f\0"),
+        (30_000, b"\xff\xda\0\x0c\x03"),
+        (50_000, b"\xff\xdb\0\x43"),
+    ):
+        data[place : place + len(table)] = table
+    assert identify(bytes(data)).guess is None
+
+
 def test_a_guess_is_repaired_if_it_opens(tmp_path, capsys):
     """The type is not certain at first, but the checksums prove it."""
     original = photo()
