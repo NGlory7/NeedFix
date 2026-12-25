@@ -212,8 +212,6 @@ class GifPuzzle:
                 banned,
             )
             for way in ways:
-                if stopped():
-                    return []
                 other = spans.view(way)
                 shift = other.stops[number + 1].begin if number + 1 < len(other.stops) else 0
                 found.append(((number, shift), other))

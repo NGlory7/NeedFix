@@ -14,8 +14,9 @@ from test_bmp_repair import photo as bmp_photo
 from test_gif_repair import pictures
 
 from needfix.bench import right_share
+from needfix.bitmap_session import GifSession
 from needfix.edits import apply_edits
-from needfix.formats import Outcome
+from needfix.formats import Outcome, RepairResult
 from needfix.formats.bmp import read_info
 from needfix.identify import FileType
 from needfix.screens import open_session
@@ -293,6 +294,40 @@ def test_what_was_chosen_stays_when_something_else_is_put_back(session_of):
         session.put_back(view.version, index)
         view = settled(session)
         assert set(mine) <= {cut for cut in view.cuts if cut.by is By.PERSON}
+
+
+def test_nobody_waits_long_for_a_question(session_of, monkeypatch):
+    """When the time is up, what was found so far has to do."""
+    _, data, truth = damaged_file(FileType.GIF)
+    session = session_of(FileType.GIF, data)
+    view = settled(session)
+    monkeypatch.setattr("needfix.bitmap_session._MOST_SECONDS", 0.5)
+
+    def slow(self, deletions, fixed, banned, spot, stopped):
+        while not stopped():
+            time.sleep(0.02)
+        return [((truth[0][0] + 1, truth[0][1]), truth[1])]
+
+    monkeypatch.setattr("needfix.formats.gif_puzzle.GifPuzzle.others", slow)
+    begin = time.monotonic()
+    session.look_at(view.version, 100, 40)
+    view = settled(session, 5)
+    assert time.monotonic() - begin < 3
+    assert view.phase is Phase.ASKING and len(view.choices) == 1
+
+
+def test_a_picture_that_does_not_open(session_of, monkeypatch):
+    """Nothing in it can be decided, and other programs cannot open it either."""
+    healthy = gif(Frame(picture(60, 40)))
+    [part] = pictures(healthy)
+    broken = healthy[: part.data + 40] + bytes(3) + healthy[part.data + 200 :]
+    result = RepairResult(Outcome.PARTIAL, broken, (), (), 0, 0)
+    monkeypatch.setattr(GifSession, "_repair", staticmethod(lambda *_: (result, None)))
+    session = session_of(FileType.GIF, broken)
+    view = settled(session)
+    assert view.phase is Phase.STUCK and view.size is None
+    with pytest.raises(BadActionError):
+        session.picture()
 
 
 def test_files_without_pages(session_of):

@@ -34,6 +34,8 @@ from needfix.session import (
 )
 
 _SAVE_SECONDS = 2.0
+_MOST_SECONDS = 6.0
+"""How long to look for choices. What was found until then has to do."""
 _UNIT = 8, 8
 """The arrow keys move the mark on the page by so many pixels."""
 _KEPT_PIXELS = 4_000_000
@@ -263,10 +265,8 @@ class BitmapSession(Session[_State]):
     @staticmethod
     def _size(state: _State) -> tuple[int, int] | None:
         """For files whose pixels cannot be checked."""
-        if state.result is None or state.result.outcome is Outcome.FAILED:
-            return None
-        with Image.open(io.BytesIO(state.result.data)) as image:
-            return image.size
+        image = _opened(state.result)
+        return image.size if image else None
 
     @staticmethod
     def _outcome(state: _State) -> Outcome:
@@ -308,9 +308,9 @@ class BitmapSession(Session[_State]):
 
     def _image(self, state: _State, extra: tuple[int, int] | None) -> Image.Image:
         if state.puzzle is None:
-            assert state.result
-            with Image.open(io.BytesIO(state.result.data)) as image:
-                return image.convert("RGBA")
+            image = _opened(state.result)
+            assert image  # or else there would be no size
+            return image
         deletions, places = state.deletions, state.places
         if extra:
             chosen = self._chosen(state, *extra)
@@ -431,7 +431,12 @@ class BitmapSession(Session[_State]):
         assert state.puzzle and state.document
         page, deletions = state.page, state.deletions
         fixed, banned = state.fixed[page], state.banned[page]
-        others = state.puzzle.others(deletions, fixed, banned, spot, stopped)
+        limit = time.monotonic() + _MOST_SECONDS
+
+        def late() -> bool:
+            return stopped() or time.monotonic() > limit
+
+        others = state.puzzle.others(deletions, fixed, banned, spot, late)
         shifted = [_Choice(other, state.places) for other in others]
         coloured = []
         if state.puzzle.fits(deletions):
@@ -457,6 +462,17 @@ class BitmapSession(Session[_State]):
             fixed=tuple(empty),
             banned=tuple(empty),
         )
+
+
+def _opened(result: RepairResult | None) -> Image.Image | None:
+    """The picture of a file whose pixels cannot be checked, if it can be opened."""
+    if result is None or result.outcome is Outcome.FAILED:
+        return None
+    try:
+        with Image.open(io.BytesIO(result.data)) as image:
+            return image.convert("RGBA")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
 
 
 def _worst(document: Document) -> int:
