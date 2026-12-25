@@ -21,6 +21,7 @@ from needfix.formats.png import SIGNATURE, analyze
 from needfix.formats.png_chunk import ChunkFix, Frame, fix_chunk, frames, may_hold_chunk
 from needfix.formats.png_many import TWO_PIECES, ManyPieces, near_to_far
 from needfix.formats.png_picture import Layout
+from needfix.formats.png_repeats import repeated_junk, translated
 from needfix.formats.png_stream import PIXEL_FORMATS, Header, StreamCheck, has_a_row
 from needfix.identify import SIGNATURES, FileType, match_signature
 from needfix.search import never
@@ -40,6 +41,8 @@ may be many pieces. Only large chunks need so much, and guessing is hopeless the
 _LEAST_SPEED = 250_000
 """How many bytes per second the CRC calculations manage at least. They cannot be
 interrupted, so they do not start when there is too little time."""
+_REPEATS_SHARE = 0.3
+"""How much of the time is spent on the rest after junk that repeats itself is left out."""
 _MIN_STEP = 4096
 _FEWEST_FOR_MANY = 3
 _MAX_STREAMS = 64
@@ -904,9 +907,32 @@ def repair_with_puzzle(
 
     `stopped` is asked again and again whether to end before the deadline.
     """
+    if found := _without_repeats(data, deadline, jobs, stopped):
+        return found, None
     work = _Repair(data, deadline, jobs, stopped)
     result = work.run()
     return result, None if result.outcome is Outcome.VERIFIED else work.puzzle
+
+
+def _without_repeats(
+    data: bytes, deadline: float, jobs: int, stopped: Callable[[], bool]
+) -> RepairResult | None:
+    """The repair if junk that repeats itself is left out first, but only if it is proven."""
+    limit = time.monotonic() + _REPEATS_SHARE * max(0.0, deadline - time.monotonic())
+
+    def late() -> bool:
+        return stopped() or time.monotonic() > limit
+
+    left_out = repeated_junk(data, late)
+    if not left_out:
+        return None
+    try:
+        result = _Repair(remove(data, left_out), limit, jobs, stopped).run()
+    except NeedFixError:  # the size can be wrong if something healthy was left out
+        return None
+    if result.outcome is not Outcome.VERIFIED:
+        return None
+    return replace(result, edits=_merged(translated(result.edits, left_out)))
 
 
 def repaired_so_far(
