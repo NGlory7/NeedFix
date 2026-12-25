@@ -3,9 +3,12 @@
 import multiprocessing
 import os
 import signal
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
+from types import FrameType
 from typing import Any, Self
 
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
@@ -26,6 +29,25 @@ def go_on() -> None:
 def ignore_interrupts() -> None:
     """Ctrl+C reaches every process; only the main one shall react."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+@contextmanager
+def uninterrupted() -> Iterator[None]:
+    """Ctrl+C waits until this is over, which must not take long.
+
+    A process that is only half started when this program ends would print an error."""
+    before = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is not threading.main_thread() or not callable(before):
+        yield
+        return
+    waiting: list[tuple[int, FrameType | None]] = []
+    signal.signal(signal.SIGINT, lambda number, frame: waiting.append((number, frame)))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+    if waiting:
+        before(*waiting[0])
 
 
 def end_pool(pool: ProcessPoolExecutor) -> None:
@@ -53,7 +75,9 @@ def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> 
     jobs = min(jobs, MAX_JOBS)
     pool = ProcessPoolExecutor(jobs, mp_context=CONTEXT, initializer=ignore_interrupts)
     try:
-        yield from pool.map(function, items)
+        with uninterrupted():
+            results = pool.map(function, items)
+        yield from results
     finally:
         pool.shutdown(cancel_futures=True)
 
@@ -119,7 +143,8 @@ class Team[S, T, R]:
         try:
             for number, task in enumerate(tasks):
                 check()
-                numbers[pool.submit(_do, task)] = number
+                with uninterrupted():  # the first one starts the processes
+                    numbers[pool.submit(_do, task)] = number
             while numbers:
                 done, _ = wait(numbers, _CHECK_INTERVAL, FIRST_COMPLETED)
                 check()

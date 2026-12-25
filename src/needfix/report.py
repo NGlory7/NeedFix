@@ -111,7 +111,11 @@ _LEFT_OUT = ("damaged-chunk", "unreadable")
 
 
 def render_repaired(done: Repaired) -> str:
-    text = render_repair(done.file_type, done.signature, done.result, done.output, done.preview)
+    about = None
+    if done.preview:
+        told = messages.preview_stays if done.preview_stays else messages.preview_written
+        about = told(done.preview)
+    text = render_repair(done.file_type, done.signature, done.result, done.output, about)
     if done.extra:
         extra = done.extra
         text += "\n" + messages.extra_found(extra.suffix, extra.length, done.extra_output)
@@ -131,7 +135,7 @@ def render_entry(entry: Entry) -> str:
         text = messages.folder_healthy(done.file_type)
     else:
         text = messages.folder_repaired(done.file_type, done.result.outcome, done.output)
-    if done and done.preview:
+    if done and done.preview and not done.preview_stays:
         text += messages.folder_preview(done.preview)
     if done and done.extra:
         text += messages.folder_extra(done.extra.suffix, done.extra_output)
@@ -167,7 +171,7 @@ def repaired_to_json(done: Repaired | None) -> dict[str, object]:
         "type": done.extra.suffix,
         "output": done.extra_output and str(done.extra_output),
     }
-    shown = done.preview and str(done.preview)
+    shown = str(done.preview) if done.preview and not done.preview_stays else None
     about = repair_to_json(done.file_type, done.result, done.output)
     return {"version": FORMAT, **about, "preview": shown, "extra": extra}
 
@@ -177,7 +181,7 @@ def render_repair(
     match: SignatureMatch,
     result: RepairResult,
     output: Path | None,
-    preview: Path | None = None,
+    preview: str | None = None,
 ) -> str:
     """Tell what was changed and how sure the result is."""
     lines = [messages.repair_type(file_type, match)]
@@ -215,7 +219,7 @@ def render_repair(
     else:
         lines.append(messages.NO_CHANGE)
     if preview:
-        lines.append(messages.preview_written(preview))
+        lines.append(preview)
     if result.unsolved:
         # Such a JPEG file has the right number of blocks. So these places only look wrong.
         only_suspicious = result.outcome is Outcome.OPENS and not result.checks_total

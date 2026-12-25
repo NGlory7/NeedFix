@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import islice
 
 from needfix.extra import is_text, known_file
 
@@ -190,6 +191,7 @@ _JPEG_PARTS = re.compile(
     re.DOTALL,
 )
 _TABLES_WINDOW = 4096
+_MOST_PARTS = 500_000
 
 # Size of the second header, width, height, planes and depth. Junk of up to 20 bytes
 # may sit in between.
@@ -382,7 +384,7 @@ def _jpeg_traces(data: bytes) -> tuple[str, ...]:
     picture data. In a large file of another type they come up as well, but anywhere."""
     end = ("EOI",) if _jpeg_clues(data)["EOI"] else ()
     places: dict[str | None, int] = {}
-    for part in _JPEG_PARTS.finditer(data):
+    for part in islice(_JPEG_PARTS.finditer(data), _MOST_PARTS):
         places[part.lastgroup] = part.start()
         if part.lastgroup == "SOS":
             first = part.start() - _TABLES_WINDOW

@@ -34,7 +34,7 @@ from needfix.formats.gif import (
 from needfix.formats.gif_colours import Colours, junk_place
 from needfix.formats.gif_grid import Endings, Grid, grids, picture_size
 from needfix.formats.gif_lzw import Lzw
-from needfix.formats.gif_numbers import has_usual_flags, written_over
+from needfix.formats.gif_numbers import written_over
 from needfix.formats.gif_places import Places, search
 from needfix.formats.gif_puzzle import GifPuzzle, healthy_cells
 from needfix.formats.gif_view import decoded
@@ -242,16 +242,16 @@ class _Repair:
         return result, document if self._pages else None
 
     def _is_unusual(self) -> bool:
-        """Whether a picture that fills the screen, or is larger, does not begin at its corner,
-        or whether its flags say what they should not."""
-        for picture, _, _ in self._pages:
-            if not has_usual_flags(self._data[picture.offset + 9]):
+        """Whether the only picture fills the screen, or is larger, and does not begin at its
+        corner. In an animation, pictures may come in from the side."""
+        if len(self._pages) != 1:
+            return False
+        picture = self._pages[0][0]
+        left, top = _numbers(self._data[picture.offset - 5 : picture.offset + 5])
+        size = picture.width, picture.height
+        for begin, length, screen in zip((left, top), size, self._screen, strict=True):
+            if screen and (length > screen or (begin and length == screen)):
                 return True
-            left, top = _numbers(self._data[picture.offset - 5 : picture.offset + 5])
-            size = picture.width, picture.height
-            for begin, length, screen in zip((left, top), size, self._screen, strict=True):
-                if screen and (length > screen or (begin and length == screen)):
-                    return True
         return False
 
     def _set_numbers_right(self) -> bool:

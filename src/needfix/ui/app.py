@@ -9,6 +9,7 @@ import secrets
 import threading
 import webbrowser
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -248,13 +249,16 @@ def create_app(desk: Desk, token: str) -> Flask:
             abort(404)
         return Response(found.data, mimetype="application/octet-stream")
 
+    # The page asks for the name first and then for the file.
+    kept_preview = lru_cache(maxsize=1)(preview)
+
     def shown() -> tuple[bytes | None, str | None]:
         """The part that can be seen if other programs refuse the result, and a name for it."""
         now = job()
         result = now.session.output()
         found = None
         if result.outcome is Outcome.PARTIAL:
-            found = preview(FileType(now.session.kind.lower()), result.data)
+            found = kept_preview(FileType(now.session.kind.lower()), result.data)
         return found, preview_name(Path(now.name).stem) if found else None
 
     @app.get("/api/preview")

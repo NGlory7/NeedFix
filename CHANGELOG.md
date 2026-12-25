@@ -10,10 +10,12 @@ Something may be added at any time. Every report says in `version` which format 
 
 - Bytes that were written over in the header of a BMP, GIF or JPEG file are set right, such as the
   size of the picture. Before, only added bytes were found there. BMP files with a wrong height,
-  which hides a part of the picture, are repaired as well.
+  which hides a part of the picture, are repaired as well. Files that are only unusual stay as
+  they are.
 - A BMP file whose end is missing is a partial result now, and not a failed one.
 - A partial PNG, GIF or BMP result comes with `<name>.preview.png`, which shows the part of the picture
   that opens. Most programs refuse the result itself. The repair screen offers the same after saving.
+- Fixed: Ctrl+C while the processes of a search were starting could print an error of Python.
 - All JSON reports have a `version`, and repair reports have a `preview`.
 
 ## 0.13.0 (2026-12-25)

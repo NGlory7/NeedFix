@@ -23,7 +23,12 @@ from needfix.formats.jpeg import (
     segments,
     tables_in,
 )
-from needfix.formats.jpeg_numbers import rating, usual_quantisers, written_over
+from needfix.formats.jpeg_numbers import (
+    rating,
+    reads_well,
+    usual_quantisers,
+    written_over,
+)
 from needfix.identify import SIGNATURES, FileType, Signature
 
 _LONGEST_JUNK = 64
@@ -370,8 +375,23 @@ def repair_header(data: bytes, deadline: float) -> HeaderFix:
     now = time.monotonic()
     limit = now + max(0.0, deadline - now) / 2
     numbers = written_over(data, lambda: time.monotonic() > limit)
-    fix = _repaired(apply_edits(data, numbers) if numbers else data, deadline)
-    return replace(fix, edits=(*fix.edits, *untouched(numbers, fix.edits)))
+    if not numbers:
+        return _repaired(data, deadline)
+    fix = _repaired(apply_edits(data, numbers), deadline)
+    fix = replace(fix, edits=(*fix.edits, *untouched(numbers, fix.edits)))
+    # Junk can look like wrong numbers, too. Then the header is better without them.
+    other = _repaired(data, deadline)
+    if other.frame and not other.unsolved and reads_well(other.frame, data, other.start):
+        return other
+    return fix if _misfit(fix, data) <= _misfit(other, data) else other
+
+
+def _misfit(fix: HeaderFix, data: bytes) -> float:
+    if fix.frame is None or fix.frame.too_large or fix.unsolved:
+        return 10 * _UNREADABLE
+    if not fix.frame.readable:
+        return 0.0 if fix.frame.progressive else _UNREADABLE
+    return rating(fix.frame, data, fix.start)
 
 
 def _repaired(data: bytes, deadline: float) -> HeaderFix:

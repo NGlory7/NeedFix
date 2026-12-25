@@ -599,6 +599,10 @@ def preview_written(output: Path) -> str:
     return f"Önizleme: {output} (yalnızca açılan bölüm, her programda açılır)"
 
 
+def preview_stays(output: Path) -> str:
+    return f"Önizleme: {output} zaten var, değiştirilmedi. Yeniden yazmak için: --force"
+
+
 def folder_preview(output: Path) -> str:
     return f"; açılan bölümü: {output.name}"
 

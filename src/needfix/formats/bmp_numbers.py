@@ -27,6 +27,7 @@ _MOST_COLOURS = 256
 _DEPTHS = (24, 8, 32, 1, 4, 16)
 _PIXELS = {1: 8, 2: 4}
 """The depth that each kind of compression has."""
+_WITH_PROFILE = 124
 _LONGEST_SIDE = 100_000
 _SHORTEST_ROW = 64
 """In smaller pictures, anything behind the pixels easily looks like more rows."""
@@ -81,19 +82,26 @@ def contradicts(data: bytes, info: Info) -> bool:
         return False
     if stated:
         return _padded(real, stated) or _padded(stated, real)
+    if data[FIRST_PART] == _WITH_PROFILE:
+        return False  # a profile of the colours may follow the pixels
     rows, rest = divmod(real - info.size, info.stride)
     return info.stride >= _SHORTEST_ROW and rows > 0 and not rest and info.file_size == len(data)
 
 
-def _is_told_twice(data: bytes) -> bool:
+def is_told_twice(info: Info) -> bool:
     """Whether another number agrees with the width, the height and the depth. Then nothing is
     wrong with them, and if the file is shorter, its end is missing."""
-    info = read_info(data)
-    if info is None or not info.readable:
-        return False
-    if info.depth == 8 and _has_more_colours(data, info):
-        return False
-    return any(_padded(size, info.raw_size) for size in (info.stated, info.file_size - info.start))
+    sizes = info.stated, info.file_size - info.start
+    return info.readable and any(_padded(size, info.raw_size) for size in sizes)
+
+
+def _is_other_header(data: bytes) -> bool:
+    """Whether this is a healthy header of OS/2. The numbers of the short ones have other
+    places, and behind the long one, the pixels begin later."""
+    size, start = (int.from_bytes(data[place : place + 4], "little") for place in (14, 10))
+    if size == 64:
+        return start >= FIRST_PART + size
+    return size in (12, 16) and data[26:28] != b"\1\0"
 
 
 def _has_more_colours(data: bytes, info: Info) -> bool:
@@ -113,7 +121,10 @@ def _differs(old: int, new: int) -> int:
 def other_numbers(data: bytes) -> Iterator[Numbers]:
     """Every way to make the second part of the header agree with the rest of the file."""
     part = data[FIRST_PART : FIRST_PART + LONGEST_SHAPE]
-    if len(part) < HEADER_SIZES[0] or _is_told_twice(data):
+    if len(part) < HEADER_SIZES[0] or _is_other_header(data):
+        return
+    info = read_info(data)
+    if info and is_told_twice(info) and not (info.depth == 8 and _has_more_colours(data, info)):
         return
     file_size, _, start = struct.unpack("<III", data[2:FIRST_PART])
     old = _Fields._make(_NUMBERS.unpack(part[: _NUMBERS.size]))

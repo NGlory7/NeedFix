@@ -49,6 +49,8 @@ class Repaired:
     """Whether the output was there already and was not written again."""
     preview: Path | None = None
     """The part that opens, if other programs refuse the output."""
+    preview_stays: bool = False
+    """Whether such a file was there already and was not written again."""
 
     @property
     def is_healthy(self) -> bool:
@@ -107,8 +109,6 @@ def repair_file(
     shown = None if stays or file_type not in SHOWN else output.with_name(preview_name(stem))
     if shown and normcase(shown) == normcase(output):
         shown = None
-    if shown:
-        check_output(shown, source=source, force=options.force)
     with waiting(source.name, sys.stderr):
         result = repair(file_type, data, time.monotonic() + options.budget, options.jobs)
     if not (options.file_type or found.best) and result.outcome not in _GOOD:
@@ -126,7 +126,9 @@ def repair_file(
         write_output(written, result.data, source=source, force=options.force)
     # Without edits there is no output, but the file itself does not open either.
     part = preview(file_type, result.data) if shown and is_partial else None
-    if shown and part:
+    # Another file may have the same one. The result does not depend on it.
+    taken = part is not None and shown is not None and shown.exists() and not options.force
+    if shown and part and not taken:
         write_output(shown, part, source=source, force=options.force)
     if extra and extra_output:
         write_output(extra_output, extra.data, source=source, force=options.force)
@@ -140,6 +142,7 @@ def repair_file(
         extra_output,
         bool(stays),
         shown if part else None,
+        taken,
     )
 
 

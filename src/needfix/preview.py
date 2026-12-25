@@ -24,8 +24,8 @@ _MOST_PIXELS = 40_000_000
 
 
 def preview(file_type: FileType, data: bytes) -> bytes | None:
-    """A PNG file, transparent where nothing is known. None if the file opens as it is, or if
-    there is nothing to see."""
+    """A PNG file, transparent where nothing is known. None if other programs show the file, too,
+    or if there is nothing to see."""
     if file_type not in SHOWN or _opens(data):
         return None
     try:
@@ -40,14 +40,12 @@ def preview(file_type: FileType, data: bytes) -> bytes | None:
 
 
 def _opens(data: bytes) -> bool:
-    """Whether another program shows the whole file."""
+    """Whether another program shows something, which is the first picture."""
     try:
         with warnings.catch_warnings():  # large pictures are allowed
             warnings.simplefilter("ignore", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(data), formats=["PNG", "GIF", "BMP"]) as image:
-                for number in range(getattr(image, "n_frames", 1)):
-                    image.seek(number)
-                    image.load()
+                image.load()
     except Exception:  # Pillow raises many kinds of errors on damaged files
         return False
     return True

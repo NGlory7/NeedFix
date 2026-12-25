@@ -9,7 +9,7 @@ from collections.abc import Callable, Collection, Iterator
 from dataclasses import replace
 from functools import cache
 from itertools import product
-from math import log
+from math import inf, log
 
 from needfix.edits import Edit, Evidence
 from needfix.formats.jpeg import (
@@ -27,7 +27,7 @@ from needfix.formats.jpeg import (
 )
 from needfix.formats.jpeg_alarm import misfit_of_rows
 from needfix.formats.jpeg_scan import Layout, overview, unstuffed
-from needfix.workers import Check
+from needfix.workers import Check, go_on
 
 _SOF, _DHT, _SOS, _DQT, _DRI = 0xC0, 0xC4, 0xDA, 0xDB, 0xDD
 _APPLICATIONS = range(0xE0, 0xF0)
@@ -42,7 +42,17 @@ _WRONG = 1000.0
 _HEADER = 1 << 20
 _FAR_OFF = 0.08
 """By which share the number of units has to be wrong before all of them are counted."""
-_FEWEST_ROWS = 2
+_MUCH_BETTER = 0.8
+_FEW_UNITS = 200
+_MOST_JUNK = 1000
+"""Bytes in the scan that need not mean that a number is wrong."""
+_MOST_SEGMENTS = 2000
+_MOST_JUMPS = 12
+_BASELINE = (0xC0, 0xC1)
+_TWELVE_BITS = 12
+_LARGEST_STEP = 15
+_LATE_HEIGHT = b"\xff\xdc\0\4"
+"""Few files tell the height behind the scan."""
 _NARROW = 4
 """In pictures that are narrower than that, few rows can be compared, so they fit too well."""
 _USUAL_SIDES = (8, 10, 16, 20, 40, 50, 100)
@@ -131,7 +141,10 @@ class _TimeUpError(Exception):
 
 
 def written_over(data: bytes, limit: Callable[[], bool] = lambda: False) -> tuple[Edit, ...]:
-    """What has to be replaced in front of the scan. `limit` tells whether to stop."""
+    """What has to be replaced in front of the scan. `limit` tells whether to stop.
+
+    Many healthy files are unusual. So a header without any fault only changes if the scan
+    cannot be read with it, but without any fault after that."""
 
     def check() -> None:
         if limit():
@@ -139,22 +152,69 @@ def written_over(data: bytes, limit: Callable[[], bool] = lambda: False) -> tupl
 
     if not data.startswith(START):
         return ()
-    reader = _Reader(data)
-    start = reader.run()
-    # Junk moves everything behind it. Then only a part would be right after this.
-    if start is None or not reader.is_whole(start):
-        return ()
-    before = reader.edits()
+    found, start = segments(data)
+    frame = read_frame(found)
+    healthy = frame is not None and all(segment.healthy for segment in found)
+    reader = _Reader(data, check)
+    before: tuple[Edit, ...] = ()
     try:
-        reader.settle(start, check)
+        if frame and healthy and not _is_doubtful(frame, data, start, check):
+            return ()
+        behind = reader.run()
+        # Junk moves everything behind it. Then only a part would be right after this.
+        if behind is None or not reader.is_whole(behind):
+            return ()
+        before = () if healthy else reader.edits()
+        reader.settle(behind)
+        if healthy and not reader.reads_well(behind):
+            return ()
     except _TimeUpError:
         return before
     return reader.edits()
 
 
+def _is_doubtful(frame: Frame, data: bytes, start: int, check: Check) -> bool:
+    """Whether the scan does not fit to a header without any fault."""
+    content = next(s.content for s in segments(data[:start])[0] if s.marker == frame.marker)
+    if frame.marker not in _BASELINE or frame.interval or content[0] == _TWELVE_BITS:
+        return False  # it cannot be seen
+    if not frame.height and data.find(_LATE_HEIGHT, start) >= 0:
+        return False
+    # Other programs refuse such a step, even if no block uses it.
+    steps = (
+        step for number, table in frame.tables.items() if number < 16 for step in table.symbols
+    )
+    if not frame.readable or max(steps, default=0) > _LARGEST_STEP:
+        return True
+    return not _reads_well(frame, _scan(data, start), check)
+
+
+def reads_well(frame: Frame, data: bytes, start: int) -> bool:
+    """Whether the scan that begins at `start` fits to this frame without any fault."""
+    return frame.readable and _reads_well(frame, _scan(data, start), go_on)
+
+
+def _scan(data: bytes, start: int) -> bytes:
+    end = end_of_image(data, start)
+    end -= len(END) * data.endswith(END, start, end)
+    return unstuffed(data[start:end]).data
+
+
+def _reads_well(frame: Frame, raw: bytes, check: Check) -> bool:
+    """Whether the scan holds as many units as the size of the picture needs."""
+    units = frame.across * frame.down
+    if len(raw) <= _LARGE_SAMPLE:
+        count = _units(frame, raw, check)
+        return count is not None and 0 <= count - units <= 1
+    some = _units(frame, raw[:_LARGE_SAMPLE], check)
+    if not some:
+        return False
+    return abs(log(some * len(raw) / _LARGE_SAMPLE / units)) < _FAR_OFF
+
+
 class _Reader:
-    def __init__(self, data: bytes) -> None:
-        self._old = data
+    def __init__(self, data: bytes, check: Check = go_on) -> None:
+        self._old, self._check = data, check
         self._data = bytearray(data[:_HEADER])
         self._quantisers: set[int] = set()
         self._tables: set[int] = set()
@@ -179,7 +239,10 @@ class _Reader:
         if not self._begins_right():
             # The first segment has rules of its own, which are applied later.
             place = self._next(place + 1) or len(self._data)
-        while place < len(self._data):
+        for _ in range(_MOST_SEGMENTS):
+            self._check()
+            if place >= len(self._data):
+                return None
             end = self._segment(place)
             if end is None:
                 # Junk is looked for later. Go on where something can be read again.
@@ -226,7 +289,7 @@ class _Reader:
     def _segment(self, place: int) -> int | None:
         """Set a segment right, and return where it ends."""
         best: tuple[int, bytes] | None = None
-        for new in self._ways(place):
+        for new in self._ways(place) if not (known := self._known(place)) else [known]:
             old = self._data[place : place + len(new)]
             wrong = sum(a != b for a, b in zip(old, new, strict=True))
             if wrong <= _MOST_WRONG and (best is None or wrong < best[0]):
@@ -243,6 +306,17 @@ class _Reader:
         elif marker in FRAMES:
             self._frame = place
         return place + len(new)
+
+    def _known(self, place: int) -> bytes | None:
+        """The segment that begins here, if it is in order and does not decide how the scan is
+        read."""
+        end, marker = self._stated_end(place), self._data[place + 1]
+        if end is None or not is_marker(bytes(self._data[place : place + 2]), 0):
+            return None
+        if marker in (_DHT, _SOS, *FRAMES) or not self._goes_on(end):
+            return None
+        content = bytes(self._data[place + 4 : end])
+        return None if fits(marker, content) is False else bytes(self._data[place:end])
 
     def _ways(self, place: int) -> Iterator[bytes]:
         """What may have been here before."""
@@ -290,6 +364,8 @@ class _Reader:
             if kind > 3:
                 kind = next(n for n in range(5) if n not in self._quantisers) % 4
             table = _nearest(table, usual_quantisers())
+            if not _is_quantiser(table):
+                return b""
             content += bytes((kind,)) + table
         return content
 
@@ -328,9 +404,7 @@ class _Reader:
         names = _nearest(names, _NAMES_OF_COLOURS)
         usual = bytes(int(number > 0 and 1 in self._quantisers) for number in range(count))
         known = self._quantisers or {*tables}
-        # No table is written without a use.
-        irregular = known == {*usual} and _differs(tables, usual) == 1
-        if not known.issuperset(tables) or irregular:
+        if not known.issuperset(tables):
             tables = usual
         choices = [
             (factor,) if _is_factor(factor) else (_FACTORS if not number else (0x11,))
@@ -338,7 +412,8 @@ class _Reader:
         ]
         for chosen in product(*choices):
             parts = b"".join(map(bytes, zip(names, chosen, tables, strict=True)))
-            yield b"\x08" + content[1:5] + bytes((count,)) + parts
+            bits = _TWELVE_BITS if content[0] == _TWELVE_BITS else 8
+            yield bytes((bits,)) + content[1:5] + bytes((count,)) + parts
 
     def _scans(self, place: int, count: int) -> Iterator[bytes]:
         """What stands in front of the scan."""
@@ -356,46 +431,54 @@ class _Reader:
         both = {1, 0x11} <= self._tables
         usual = bytes(0x11 * (number > 0 and both) for number in range(count))
         needed = {number >> 4 for number in tables} | {0x10 | number & 15 for number in tables}
-        if not needed <= self._tables or _differs(tables, usual) == 1:
+        if not needed <= self._tables:
             tables = usual
         parts = zip(frame[10 : 10 + 3 * count : 3], tables, strict=True)
         yield bytes((count, *(byte for part in parts for byte in part), 0, 63, 0))
 
-    def settle(self, start: int, check: Check) -> None:
+    def reads_well(self, start: int) -> bool:
+        frame = self._read(start)
+        if frame is None or not frame.readable:
+            return False
+        return _reads_well(frame, _scan(self._old, start), self._check)
+
+    def settle(self, start: int) -> None:
         """Set numbers right that only the scan can tell: the size, and how the colours are
         packed."""
-        place = self._frame
-        if place is None:
-            return
         frame = self._read(start)
-        if frame is None or not frame.readable or frame.interval:
+        if self._frame is None or frame is None or not frame.readable or frame.interval:
             return
-        content = bytes(self._data[place + 4 : place + 10 + 3 * len(frame.components)])
         end = end_of_image(self._old, start)
         if not self._old.endswith(END, start, end):
             return  # the end of the scan is missing
-        raw = unstuffed(self._old[start : end - len(END)]).data
-        units = frame.across * frame.down
-        if len(raw) > _LARGE_SAMPLE:
-            some = _units(frame, raw[:_LARGE_SAMPLE], check)
-            if some and abs(log(some * len(raw) / _LARGE_SAMPLE / units)) < _FAR_OFF:
-                return
-        count = _units(frame, raw, check)
-        # Junk in the scan makes a few units more, but not fewer.
-        if count and units - frame.across < count < units + _FEWEST_ROWS * frame.across:
+        raw = _scan(self._old, start)
+        if _reads_well(frame, raw, self._check):
             return
-        best: tuple[float, bytes] | None = None
-        for new in self._other_frames(content, frame, count):
-            self._data[place + 4 : place + 4 + len(new)] = new
+        count, units = _units(frame, raw, self._check), frame.across * frame.down
+        if count and abs(count - units) * len(raw) / count < _MOST_JUNK:
+            return  # that can as well be junk in the scan, or some of it is missing
+        # In a small picture, junk can give the right number of units with other numbers.
+        most = inf
+        if (count or units) < _FEW_UNITS:
+            now = misfit_of_rows(overview(Layout(frame), raw, check=self._check))
+            most = _MUCH_BETTER * (now or _WRONG)
+        best: tuple[float, int, bytes] | None = None
+        for place, new in self._others(start, frame, count):
+            old = bytes(self._data[place : place + len(new)])
+            self._data[place : place + len(new)] = new
             other = self._read(start)
-            if other and other.readable and _is_right(other, raw, check):
-                # Without a result there are too few rows to compare.
-                misfit = misfit_of_rows(overview(Layout(other), raw, check=check)) or _WRONG
-                sides = sorted((other.width, other.height))
-                misfit *= max(1.0, sides[1] / sides[0] / _NARROW)
-                if best is None or misfit < best[0]:
-                    best = misfit, new
-        self._data[place + 4 : place + 4 + len(content)] = best[1] if best else content
+            self._data[place : place + len(new)] = old
+            if other is None or not other.readable or not _is_right(other, raw, self._check):
+                continue
+            # Without a result there are too few rows to compare.
+            misfit = misfit_of_rows(overview(Layout(other), raw, check=self._check)) or _WRONG
+            sides = sorted((other.width, other.height))
+            misfit *= max(1.0, sides[1] / sides[0] / _NARROW)
+            if misfit <= most and (best is None or misfit < best[0]):
+                best = misfit, place, new
+        if best:
+            _, place, new = best
+            self._data[place : place + len(new)] = new
 
     def _read(self, start: int) -> Frame | None:
         """What the header says. A picture without a height or a width gets one of 1, because
@@ -406,22 +489,27 @@ class _Reader:
                 header[place + 1] |= not any(header[place : place + 2])
         return read_frame(segments(bytes(header))[0])
 
-    def _other_frames(self, content: bytes, frame: Frame, count: int | None) -> Iterator[bytes]:
-        """The contents of the frame that are possible with one other number."""
+    def _others(self, start: int, frame: Frame, count: int | None) -> Iterator[tuple[int, bytes]]:
+        """Other numbers and their places in the file."""
         assert self._frame is not None
-        if len(frame.components) > 1:
+        colours, first = len(frame.components), self._frame
+        if colours > 1:
             for factor in _FACTORS:
-                if factor != content[7]:
-                    yield content[:7] + bytes((factor,)) + content[8:]
-            if not _is_factor(self._old[self._frame + 11]):
+                if factor != self._data[first + 11]:
+                    yield first + 11, bytes((factor,))
+            if not _is_factor(self._old[first + 11]):
                 return  # that is what is wrong
+            tables = start - 3 - 2 * colours
+            for number in range(colours):
+                for other in (0, 0x11):
+                    yield tables + 2 * number + 1, bytes((other,))
         across, down = frame.unit
         if count and count % frame.across == 0:
             high = _side(count // frame.across * down, down, frame.height)
-            yield content[:1] + high.to_bytes(2) + content[3:]
+            yield first + 5, high.to_bytes(2)
         if count and count % frame.down == 0:
             wide = _side(count // frame.down * across, across, frame.width)
-            yield content[:3] + wide.to_bytes(2) + content[5:]
+            yield first + 7, wide.to_bytes(2)
 
 
 def _units(frame: Frame, raw: bytes, check: Check) -> int | None:
@@ -450,6 +538,12 @@ def _side(most: int, unit: int, found: int) -> int:
         return changed, -sum(side % usual == 0 for usual in _USUAL_SIDES)
 
     return min(sides, key=unlikely, default=found)
+
+
+def _is_quantiser(table: bytes) -> bool:
+    """Whether the steps may follow each other in a table. Any other bytes jump far more."""
+    jumps = sum(abs(a - b) for a, b in zip(table, table[1:], strict=False))
+    return 0 not in table and jumps <= _MOST_JUMPS * max(table)
 
 
 def _is_factor(factor: int) -> bool:

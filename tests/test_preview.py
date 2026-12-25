@@ -69,10 +69,11 @@ def test_what_does_not_open_is_transparent():
     assert shown.getpixel((0, 0))[3] == 255 and shown.getpixel((199, 149))[3] == 0
 
 
-def test_the_first_picture_of_an_animation_that_shows_something():
+def test_an_animation_is_shown_by_other_programs_if_its_first_picture_is_right():
     original = animation(3)
-    shown = pixels(preview(FileType.GIF, broken(original, 0.9)))
-    assert equal_rows(shown, pixels(original)) == shown.height
+    assert preview(FileType.GIF, broken(original, 0.9)) is None
+    shown = pixels(preview(FileType.GIF, broken(original, 0.2)))
+    assert 0 < equal_rows(shown, pixels(original)) < shown.height
 
 
 @pytest.mark.parametrize(
@@ -143,9 +144,9 @@ def test_another_file_with_that_name_stays(tmp_path, capsys):
     path, other = tmp_path / "bozuk", tmp_path / "bozuk.preview.png"
     path.write_bytes(broken(photo(200, 150)))
     other.write_bytes(b"something else")
-    assert repair(path) == 2
-    assert other.read_bytes() == b"something else" and str(other) in capsys.readouterr().err
-    assert not (tmp_path / "bozuk.fixed.png").exists()
+    assert repair(path) == 1
+    assert other.read_bytes() == b"something else" and str(other) in capsys.readouterr().out
+    assert (tmp_path / "bozuk.fixed.png").exists()  # which does not depend on the preview
     assert repair(path, "--force") == 1 and other.read_bytes().startswith(b"\x89PNG")
 
 

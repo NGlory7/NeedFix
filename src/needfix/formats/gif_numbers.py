@@ -36,6 +36,7 @@ _MOST_CHANGED = 4
 _STARTS = (EXTENSION, PICTURE, END)
 _PIECE = 16_384
 _SMOOTHER = 0.8
+_MOST_COMPARED = 10_000_000
 _CODE_SIZES = range(2, 9)
 
 
@@ -55,16 +56,11 @@ def written_over(data: bytes, still_time: Callable[[], None]) -> tuple[Edit, ...
     return tuple(edits)
 
 
-def has_usual_flags(flags: int) -> bool:
-    """Whether no bit is set that has no meaning. Without colours of its own, a picture has
-    nothing to say about them."""
-    return not flags & (0x18 if flags & 0x80 else 0x3F)
-
-
 class _Reader:
     def __init__(self, data: bytes, still_time: Callable[[], None]) -> None:
         self._data = bytearray(data)
         self._still_time = still_time
+        self._pictures: list[tuple[int, tuple[int, int]]] = []
         self._is_sure = True
         self._is_whole = True
         """Whether every part could be read, one behind the other."""
@@ -74,6 +70,8 @@ class _Reader:
         while offset is not None and offset < len(self._data):
             self._still_time()
             offset = self._behind(offset)
+        if len(self._pictures) == 1 and self._is_whole:
+            self._place_on_screen(*self._pictures[0])
         return bytes(self._data) if self._is_sure or self._is_whole else b""
 
     def _number(self, offset: int) -> int:
@@ -191,9 +189,9 @@ class _Reader:
                 self._is_sure = False
             data[offset : offset + DESCRIPTOR] = new
             data[start - 1] = code_size
-            if flags != found or not has_usual_flags(found):
+            if flags != found:
                 self._settle_rows(offset, start, end)
-            self._place_on_screen(offset, right)
+            self._pictures.append((offset, right))
             return end
         return None
 
@@ -246,6 +244,8 @@ class _Reader:
     def _settle_rows(self, offset: int, start: int, end: int) -> None:
         """See from the picture whether its rows are interlaced, for nothing else tells it."""
         flags = self._data[offset + 9]
+        if self._number(offset + 5) * self._number(offset + 7) > _MOST_COMPARED:
+            return
         own = bytes(self._data[offset + DESCRIPTOR : start - 1])
         colours = own or bytes(self._data[SCREEN : SCREEN + palette_size(self._data[10])])
         box = self._number(offset + 5), self._number(offset + 7), colours, self._data[start - 1]
@@ -259,8 +259,7 @@ class _Reader:
         ).translate(light)
         self._still_time()
         if roughness(pixels, other) < _SMOOTHER * roughness(pixels, one):
-            # Bits without a meaning alone are no reason to change a file.
-            self._data[offset + 9] = (flags ^ 0x40) & (0xE7 if flags & 0x80 else 0x40)
+            self._data[offset + 9] = flags ^ 0x40
 
     def _changes(self, offset: int, size: tuple[int, int]) -> tuple[int, bool]:
         """How many bytes change, and whether the picture does not fit on the screen then."""
@@ -270,7 +269,8 @@ class _Reader:
         return sum(a != b for a, b in zip(old, new, strict=True)), outside
 
     def _place_on_screen(self, offset: int, size: tuple[int, int]) -> None:
-        """A picture that fills the screen begins at its corner, and none can be larger."""
+        """A single picture that fills the screen begins at its corner, and it cannot be larger.
+        In an animation, pictures may come in from the side."""
         for place, number in ((1, 6), (3, 8)):
             length = size[place // 2]
             screen, begin = self._number(number), self._number(offset + place)

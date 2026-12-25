@@ -189,10 +189,13 @@ def test_any_byte_that_describes_a_gif_picture(name):
             result = repaired(FileType.GIF, data)
             if result.outcome is not Outcome.OPENS or frames(result.data) != frames(original):
                 wrong.append((at - place, value))
-    # Whether the rows are interlaced is told only once, by one bit. If the byte is a usual one
-    # and nothing else is wrong, nothing speaks against it.
-    usual = {0, 0x40, 0x80, 0xC0} | {original[place + 9] ^ 0x40}
-    assert not [one for one in wrong if one[0] != 9 or one[1] not in usual]
+    for number, value in wrong:
+        at = place + number + (size if number == 10 else 0)
+        damaged = original[:at] + bytes((value,)) + original[at + 1 :]
+        # Nothing speaks against such a file: the picture may be interlaced, and in an animation
+        # it may lie anywhere.
+        assert number == 9 or (name == "animation" and number in range(1, 5))
+        assert all(part.healthy for part in blocks(damaged)), (number, value)
 
 
 @pytest.mark.parametrize("name", ["one", "animation"])
@@ -260,15 +263,30 @@ def frame_of(data: bytes):
     return read_frame(segments(data)[0])
 
 
+def without_quantisers(frame):
+    """Which quantiser belongs to which colour does not show in the scan, so it may be wrong."""
+    parts = tuple(replace(part, quantiser=0) for part in frame.components)
+    return replace(frame, components=parts, quantisers={}, marker=0)
+
+
+def looks_like(data: bytes, original: bytes) -> bool:
+    """A wrong code that the scan does not use changes nothing."""
+    try:
+        return shown(data) == shown(original)
+    except OSError:
+        return False
+
+
 def wrong_jpegs(original: bytes, places) -> list[tuple[int, int]]:
     """Which wrong bytes are not set right, and how."""
-    wrong, rng, right = [], random.Random(places[0]), frame_of(original)
+    wrong, rng, right = [], random.Random(places[0]), without_quantisers(frame_of(original))
     for place in places:
         old = original[place]
         for value in {old ^ 0x10, 0xFF, rng.choice((0, 1)), rng.randrange(256)} - {old}:
             data = original[:place] + bytes((value,)) + original[place + 1 :]
             found = frame_of(apply_edits(data, written_over_jpeg(data)))
-            if found is None or replace(found, marker=right.marker) != right:
+            same = found is not None and without_quantisers(found) == right
+            if not (same or looks_like(data, original)):
                 wrong.append((place - places[0], value))
     return wrong
 
@@ -277,20 +295,23 @@ def wrong_jpegs(original: bytes, places) -> list[tuple[int, int]]:
 @pytest.mark.parametrize("part", range(3))
 def test_any_byte_of_the_frame_of_a_jpeg(name, part):
     original = JPEGS[name]
-    places = range(*segment(original, 0xC0))
-    size = segment(original, 0xC0)[0] + 5
-    if name == "grey":  # what its only colour is called does not matter
-        places = [place for place in places if place != size + 5]
-    right = frame_of(original)
-    first = places[0]
+    begin, end = segment(original, 0xC0)
+    size = begin + 5
+    # What the only colour is called does not matter, and neither does whether there are 12 bits.
+    places = [place for place in range(begin, end) if name != "grey" or place != size + 5]
+    right, scan = frame_of(original), len(original) - segments(original)[1]
+    first = places[part]
     for number, value in wrong_jpegs(original, places[part::3]):
-        # The scan has the same number of units. So where the picture ends within the last
-        # ones cannot be known.
-        place = first + part + number
+        place = first + number
+        if (number, value) == (4 - part, 12):
+            continue
+        # Where the picture ends within the last units cannot be known. A few units more or less
+        # can as well come from junk.
         assert place in range(size, size + 4), (number, value)
         data = original[:place] + bytes((value,)) + original[place + 1 :]
         found = frame_of(apply_edits(data, written_over_jpeg(data)))
-        assert abs(found.across - right.across) + abs(found.down - right.down) <= 1
+        units = right.across * right.down
+        assert abs(found.across * found.down - units) * scan / units < 1100, (number, value)
 
 
 @pytest.mark.parametrize("name", JPEGS)
@@ -299,15 +320,14 @@ def test_any_byte_in_front_of_the_scan_of_a_jpeg(name):
     assert not wrong_jpegs(original, range(*segment(original, 0xDA)))
 
 
-@pytest.mark.parametrize("marker", [0xDB, 0xC4])
-@pytest.mark.parametrize("number", [0, 1])
+@pytest.mark.parametrize(("marker", "number"), [(0xDB, 0), (0xDB, 1), (0xC4, 0), (0xC4, 1)])
 def test_the_tables_of_a_jpeg(marker, number):
-    """Nearly all programs use the ones that the standard suggests."""
+    """Nearly all programs use the ones that the standard suggests for the codes. In the
+    quantisers, any number can be meant."""
     original = JPEGS["4:2:0"]
     begin, end = segment(original, marker, number)
-    wrong = wrong_jpegs(original, [*range(begin, begin + 5), *range(begin + 5, end, 9)])
-    # The number of a table may be any other one.
-    assert not [one for one in wrong if one[0] != 4 or one[1] & 15 > 3]
+    more = range(begin + 5, end, 9) if marker == 0xC4 else ()
+    assert not wrong_jpegs(original, [*range(begin, begin + 4), *more])
 
 
 @pytest.mark.parametrize("name", JPEGS)

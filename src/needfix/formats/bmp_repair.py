@@ -31,7 +31,7 @@ from needfix.formats.bmp import (
     read_info,
     read_shape,
 )
-from needfix.formats.bmp_numbers import contradicts, other_numbers, roughness
+from needfix.formats.bmp_numbers import contradicts, is_told_twice, other_numbers, roughness
 from needfix.formats.bmp_puzzle import BmpPuzzle
 from needfix.formats.bmp_rows import LONGEST_JUNK, find_junk
 from needfix.search import never
@@ -101,8 +101,9 @@ def repair_with_puzzle(
     info = header.info
     if info is None:
         return RepairResult(Outcome.FAILED, data, (), header.unsolved, 0, 0), None
-    missing_most = info.readable and info.end > 2 * len(data) + _MOST_JUNK
-    if missing_most or info.width * info.height > _MOST_PIXELS * len(data):
+    too_much = info.readable and info.end > 2 * len(data) + _MOST_JUNK
+    too_much = too_much and not is_told_twice(info)
+    if too_much or info.width * info.height > _MOST_PIXELS * len(data):
         # This cannot be the size of the picture.
         header_region = Region("header", 0, min(header.start, len(data)), False, None)
         return RepairResult(Outcome.FAILED, data, (), (header_region,), 0, 0), None
@@ -138,9 +139,7 @@ def repair_with_puzzle(
     sure = not left or (behind > LONGEST_JUNK and way.clear and not way.deletions)
     repaired = apply_edits(data, edits)
     missing = info.end > len(repaired)
-    if not _opens(repaired + bytes(max(0, info.end - len(repaired)))):
-        outcome = Outcome.FAILED
-    elif len(repaired) < info.start + info.stride:
+    if len(repaired) < info.start + info.stride or not (missing or _opens(repaired)):
         outcome = Outcome.FAILED  # not even one row is left
     elif missing or not way.finished or not sure:
         outcome = Outcome.PARTIAL
@@ -265,6 +264,8 @@ def _ways(data: bytes, deadline: float) -> Iterator[_Way]:
                 left = len(data) - place - length + FIRST_PART
                 cost, first = _first_part(data[:place], shape, left)
                 cost += _cost(shape, rest) + (_PIECE + length / 100 if length else 0.0)
+                if not length and place == FIRST_PART:
+                    cost += _left_over(first, shape, left)
                 file_size, _, start = struct.unpack("<III", first[2:])
                 info = replace(shape, start=start, file_size=file_size)
                 if start <= left:
@@ -279,6 +280,7 @@ def _with_other_numbers(data: bytes) -> Iterator[_Way]:
             continue
         cost, first = _first_part(data[:FIRST_PART], shape, len(data))
         cost += _cost(shape, numbers.part) + _NUMBER * numbers.wrong + numbers.cost
+        cost += _left_over(first, shape, len(data))
         file_size, _, start = struct.unpack("<III", first[2:])
         info = replace(shape, start=start, file_size=file_size)
         if start <= len(data):
@@ -326,8 +328,6 @@ def _corrected(first: bytes, shape: Info, length: int) -> tuple[float, bytes]:
     # Colours that the header does not know, or rows.
     cost += _UNUSUAL / 2 * (gap != 0)
     end = start + shape.size
-    # The right deletion or number leaves nothing over, if there is no other damage.
-    cost += _LEFT_OVER * (length - end > MOST_PADDING)
     if MOST_PADDING < file_size - end <= length - end:
         rows = shape.readable and (file_size - end) % shape.stride == 0
         cost += _NUMBER + _UNUSUAL / 2 if rows else 1.5
@@ -336,6 +336,17 @@ def _corrected(first: bytes, shape: Info, length: int) -> tuple[float, bytes]:
         file_size = length if 0 <= length - end <= MOST_PADDING else min(end, _LARGEST)
     cost += _IMPOSSIBLE * (end > length)  # then the end of the picture is missing
     return cost, SIGNATURE + struct.pack("<III", file_size, 0, start)
+
+
+def _left_over(first: bytes, shape: Info, length: int) -> float:
+    """What it costs that there are bytes that belong to nothing, although nothing is deleted.
+
+    This does not speak against a deletion: with more junk among the pixels, the longest one in
+    the header would be the best, because it leaves nothing over."""
+    file_size, _, start = struct.unpack("<III", first[2:])
+    end = start + shape.size
+    is_told = 0 <= file_size - end <= MOST_PADDING
+    return _LEFT_OVER if length > (file_size if is_told else end + MOST_PADDING) else 0.0
 
 
 def _junk_in_palette(data: bytes, size: int, surplus: int) -> tuple[int, int] | None:

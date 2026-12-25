@@ -1,7 +1,9 @@
 import multiprocessing
 import os
+import signal
 import threading
 import time
+from concurrent.futures import ProcessPoolExecutor
 
 import pytest
 
@@ -87,3 +89,35 @@ def test_closing_while_results_are_sent():
         closing.start()
         closing.join(20)
         assert not closing.is_alive()
+
+
+def test_an_interrupt_waits_until_the_processes_are_started(monkeypatch):
+    """One that is only half started would print an error when this program ends."""
+    submit, started = ProcessPoolExecutor.submit, []
+
+    def interrupted(pool, *args):
+        signal.raise_signal(signal.SIGINT)  # as if somebody pressed Ctrl+C right now
+        future = submit(pool, *args)
+        started.append(len(pool._processes))
+        return future
+
+    monkeypatch.setattr(ProcessPoolExecutor, "submit", interrupted)
+    before = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt), Team(times, 2, 2) as team:
+        list(team.map([1, 2, 3], go_on))
+    assert len(started) == 1 and started[0] and signal.getsignal(signal.SIGINT) is before
+    assert not multiprocessing.active_children()
+
+
+def test_other_threads_start_processes_as_well():
+    """They cannot change what happens on an interrupt."""
+    found = []
+
+    def work():
+        with Team(times, 2, 2) as team:
+            found.extend(sorted(result for _, result in team.map([1, 2, 3], go_on)))
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join(60)
+    assert found == [2, 4, 6]
