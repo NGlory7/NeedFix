@@ -18,6 +18,9 @@ Something may be added at any time. Every report says in `version` which format 
 - Fixed: Ctrl+C while the processes of a search were starting could print an error of Python.
 - Fixed: on Windows, a repair could wait for ever at its end if another process was just starting.
   This was rare, and is probably in all versions since 0.6.0.
+- Fixed: a GIF file with much junk could be written with a size that is far too large, although the size
+  of its picture was known.
+- Fixed: a GIF picture was given up if something close to its beginning looked like its end.
 - All JSON reports have a `version`, and repair reports have a `preview`.
 
 ## 0.13.0 (2026-12-25)

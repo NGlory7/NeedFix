@@ -12,8 +12,9 @@ from PIL import Image, ImageSequence
 from needfix.bench import right_share
 from needfix.edits import EditKind, apply_edits
 from needfix.errors import NeedFixError
-from needfix.formats import Outcome
-from needfix.formats.gif import blocks
+from needfix.formats import Outcome, gif_repair
+from needfix.formats.gif import SCREEN, blocks
+from needfix.formats.gif_grid import Cell, Grid
 from needfix.formats.gif_repair import repair
 
 
@@ -297,6 +298,97 @@ def test_time_limit_is_kept():
     assert time.monotonic() - begin < 5
     if result.outcome is not Outcome.OPENS:
         assert result.unsolved
+
+
+def out_of_time(monkeypatch):
+    """Looking for junk in the first damaged picture takes too long."""
+
+    def grids(*_):
+        raise gif_repair._TimeIsUpError
+
+    monkeypatch.setattr(gif_repair, "grids", grids)
+
+
+@pytest.mark.parametrize("letters", [b"GIF87a", b"\x8fIF87a"])
+def test_a_wrong_screen_is_set_right_even_if_the_time_is_up(monkeypatch, letters):
+    original = photo(version=b"GIF87a")
+    [part] = pictures(original)
+    damaged = with_junk(original, [part.data + 4000])
+    damaged = letters + damaged[6:7] + b"\xaa" + damaged[8:]
+    out_of_time(monkeypatch)
+    result = repaired(damaged)
+    assert not result.in_time and result.outcome is Outcome.PARTIAL
+    assert result.data[:SCREEN] == original[:SCREEN]
+
+
+@pytest.mark.parametrize("size", [(120, 90), (120, 170), (43_684, 90)])
+def test_pictures_that_were_not_looked_at_keep_their_place_on_the_screen(monkeypatch, size):
+    small, large = picture(120, 60, 64), picture(120, 90, 64)
+    original = gif(Frame(small), Frame(small), Frame(large))
+    head = b"".join(side.to_bytes(2, "little") for side in size)
+    data = original[:6] + head + original[10:]
+    first = pictures(data)[0]
+    out_of_time(monkeypatch)
+    result = repaired(with_junk(data, [first.data + 700]))
+    assert not result.in_time
+    assert result.data[6:10] == b"\x78\0\x5a\0"
+
+
+def test_a_damaged_size_that_was_not_looked_at_does_not_change_the_screen(monkeypatch):
+    original = gif(Frame(picture(120, 90, 64)), Frame(picture(120, 90, 64, 1)))
+    one, other = pictures(original)
+    data = bytearray(original)
+    data[other.offset + 6] = 0xAA  # the width of the second picture
+    out_of_time(monkeypatch)
+    result = repaired(with_junk(bytes(data), [one.data + 700]))
+    assert not result.in_time and result.data[:SCREEN] == original[:SCREEN]
+
+
+def test_a_wrong_screen_is_set_right_even_if_no_block_can_be_found(monkeypatch):
+    original = photo()
+    [part] = pictures(original)
+    damaged = with_junk(original, [part.data + 4000])
+    damaged = b"\x8f" + damaged[1:7] + b"\xaa" + damaged[8:]
+    monkeypatch.setattr(gif_repair, "grids", lambda *_: [])
+    result = repaired(damaged)
+    assert result.in_time and [place.label for place in result.unsolved] == ["unknown"]
+    assert result.data[:SCREEN] == original[:SCREEN]
+
+
+def test_looking_for_another_end_never_swallows_a_picture(monkeypatch):
+    original = animation(2)
+    one, other = pictures(original)
+    damaged = with_junk(original, [one.data + 700])
+    after = len(damaged) - len(original) + other.end
+
+    def grids(data, start, endings, stopped, wrong=()):
+        """Every end but the one behind both pictures is unlikely."""
+        cell = Cell(start + 1, 255, 0)
+        if wrong:
+            return [Grid(0, (cell,) * 50, after, 0, True, 1.0)]
+        return [Grid(0, (cell,), start + 257, 0, True, 9.0)]
+
+    monkeypatch.setattr(gif_repair, "grids", grids)
+    result = repaired(damaged)
+    [lost] = result.unsolved
+    assert lost.label == "unknown" and lost.offset + lost.length < after - (other.end - other.data)
+    [left] = pictures(result.data)
+    assert result.data[left.data : left.end] == original[other.data : other.end]
+
+
+def test_an_early_end_does_not_hide_the_rest_of_the_picture():
+    original = photo()
+    [part] = pictures(original)
+    first = part.data
+    # This looks like the end and one more picture, which is far too large.
+    fake = b"\0\x2c\0\0\0\0\xff\x7f\xff\x7f\0\x08\x05"
+    behind = [first + 256 * number + 90 for number in range(5, 45, 5)]
+    assert behind[-1] < part.end
+    damaged = with_junk(original, behind, 4)
+    damaged = damaged[: first + 700] + fake + damaged[first + 700 :]
+    result = repaired(damaged)
+    assert result.outcome is Outcome.OPENS
+    assert right_share(original, result.data) > 0.95
 
 
 @pytest.mark.parametrize("data", [b"", b"G", b"GIF89a", b"GIF89a" + bytes(30), b"\x2c" * 500])

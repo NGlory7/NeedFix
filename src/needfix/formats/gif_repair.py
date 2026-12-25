@@ -50,6 +50,8 @@ _FIRST_BYTES = 4096
 _MOST_PIXELS = 100_000
 """So many of them are enough to compare colours."""
 _MOST_WAYS = 20
+_MOST_ENDS = 4
+"""So many times, wrong ends of a picture are left out to find the right one."""
 _LONGEST_GAP = 700
 """So many bytes of other parts in front of a picture are searched for junk."""
 _LOST = 2.0
@@ -328,10 +330,14 @@ class _Repair:
     def _repair(self) -> None:
         offset = self._first = self._repair_front()
         endings = Endings(self._data, self._screen, lambda: time.monotonic() > self._deadline)
-        while offset is not None:
-            self._at = offset
-            self._still_time()
-            offset = self._repair_part(offset, endings)
+        try:
+            while offset is not None:
+                self._at = offset
+                self._still_time()
+                offset = self._repair_part(offset, endings)
+        except _TimeIsUpError:
+            self._repair_screen(in_time=False)
+            raise
         self._repair_screen()
 
     def _page(self, picture: Picture, way: Grid | None) -> GifPuzzle:
@@ -401,20 +407,26 @@ class _Repair:
         """Where a byte of the first ones is in the damaged file."""
         return number + front.length if front.place <= number < SCREEN else number
 
-    def _repair_screen(self) -> None:
+    def _repair_screen(self, *, in_time: bool = True) -> None:
         """Set the size of the screen right if the pictures say that it is wrong.
 
         In nearly all files the pictures fill the screen. If there are several and nothing else
         in the first bytes is damaged, one of the two numbers has to be right, or both far too
-        large."""
-        wanted = self._extent
-        if not self._pages or not (self._edits or self._has_junk()) or max(wanted) > _LARGEST:
+        large. If the time is up, pictures that were not looked at stay on the screen, but their
+        own size may be damaged, so they do not make it larger."""
+        wanted, size = self._extent, _numbers(self._head)
+        damaged = self._edits or self._unsolved or self._has_junk() or not in_time
+        if not in_time:
+            others = self._first is not None and self._reach(self._first) or (0, 0)
+            right, down = (min(a, b) for a, b in zip(others, size, strict=True))
+            wanted = max(wanted[0], right), max(wanted[1], down)
+        if not damaged or not max(self._extent) or max(wanted) > _LARGEST:
             return
-        size = _numbers(self._head)
         same = sum(a == b for a, b in zip(size, wanted, strict=True))
         far = all(a > _FAR * b for a, b in zip(size, wanted, strict=True))
         fits = all(a >= b for a, b in zip(size, wanted, strict=True))
-        clear = same == 1 or far or len(self._pages) == 1 or self._size_is_doubtful
+        alone = in_time and len(self._pages) == 1
+        clear = same == 1 or far or alone or self._size_is_doubtful
         if same == 2 or (fits and not clear):
             return
         junk = [e for e in self._edits if not e.data and e.offset < SCREEN]
@@ -661,16 +673,25 @@ class _Repair:
         def stopped() -> bool:
             return time.monotonic() > limit
 
-        ways = grids(self._data, picture.data, endings, stopped)
-        if time.monotonic() > limit:  # then a likely way may be missing, too
-            raise _TimeIsUpError
-        ways = [way for way in ways if way.cost <= 2 + _MOST_PIECES * len(way.cells)]
+        ways: list[Grid] = []
+        wrong: set[int] = set()
+        for _ in range(_MOST_ENDS):
+            found = grids(self._data, picture.data, endings, stopped, wrong)
+            if time.monotonic() > limit:  # then a likely way may be missing, too
+                raise _TimeIsUpError
+            ways = [way for way in found if way.cost <= 2 + _MOST_PIECES * len(way.cells)]
+            if wrong:  # the next picture is not part of this one
+                ways = [w for w in ways if not endings.pictures_between(picture.data, w.end)]
+            if ways or not found:
+                break
+            # Something close to the beginning looks like the end, and hides the right one.
+            wrong |= {way.end for way in found}
         if not ways:
             return self._skip(picture.offset, endings)
         way, places = self._solve(picture, ways, limit)
         if not places.complete and places.finished and time.monotonic() < limit:
             # Perhaps all of these ways end at the same wrong place.
-            wrong = {one.end for one in ways}
+            wrong |= {one.end for one in ways}
             others = grids(self._data, picture.data, endings, stopped, wrong)
             if others:
                 second = self._solve(picture, others, limit)
