@@ -136,6 +136,7 @@ Eşiğin altında kalırsa araç tahmin uydurmaz, "tanınmadı" der ve en yakın
 5. Tutmazsa parçada birden çok ekleme vardır. IDAT adım adım açılır, hata çıkınca hatadan önceki pencerede farklı konum ve uzunluklarda silmeler denenir. Denemeler çöpün içeriğine bakmaz.
 6. En iyi birkaç yol birlikte sürdürülür. Satır filtresi baytları (0–4) yanlış yolları eler, silinen toplamın bilinen fazlalığa eşit olması, CRC ve Adler-32 doğru yolu kanıtlar.
 7. IHDR bozuksa boyutlar CRC'ye göre aranır.
+8. Bunların hepsinden önce, kendini tekrar eden yerler (1–3 baytlık bir birimin art arda gelmesi) birlikte silinip denenir. Toplamları bilinen fazlalığa eşitse ve CRC tutuyorsa kabul edilir. Baytların ne olduğuna bakılmaz; tekrar tek başına kanıt sayılmaz. Yalnızca birkaç bayt artıyorsa kalanı 4. adım arar ve sonuç ancak DOĞRULANDI ise alınır.
 
 ### JPEG
 

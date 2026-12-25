@@ -290,10 +290,14 @@ geri gelen dosyalar sayıldı:
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
 | 2 | 100/100 | 100/100 | 100/100 | 0 |
-| 3 | 18/25 | 14/25 | 16/25 | 0 |
-| 4 | 4/10 | 7/10 | 4/10 | 0 |
-| 6 | 3/10 | 3/10 | 1/10 | 0 |
-| 10 | 1/10 | 1/10 | 1/10 | 0 |
+| 3 | 17/23 | 22/23 | 21/23 | 0 |
+| 4 | 6/10 | 8/10 | 7/10 | 0 |
+| 6 | 4/10 | 8/10 | 7/10 | 0 |
+| 10 | 2/10 | 6/10 | 5/10 | 0 |
+
+Kendini tekrar eden çöp, baytları ne olursa olsun, sıkıştırılmış veride doğal olarak neredeyse hiç
+görülmez. Bu yüzden hepsi birden silinip denenir, kararı sağlama toplamı verir. 3 çöp ve üstünün
+satırları bununla, 2026-12-25'te, daha az dosyayla yeniden ölçüldü.
 
 Her dosyaya tek işlem ve 60 saniye verildi; `repair` en fazla 8 işlem kullanır. Aramanın
 ayarları aynı klasördeki dosyalarla seçildi, bu yüzden başka görsellerde daha düşük oran
@@ -301,7 +305,8 @@ beklenmelidir.
 
 Bu görsellerin çoğu küçük simgedir. Fotoğraflarda resme bakmak daha çok şey söyler. Aynı
 bilgisayarda `C:/Windows/Web` altından 8 fotoğraf en çok 420 piksellik PNG'ye çevrildi
-(yaklaşık 100 KB, tek parça; `bench --as-png 420`, seed 2, dosya başına 8 işlem ve 60 sn):
+(yaklaşık 100 KB, tek parça; `bench --as-png 420`, seed 2, dosya başına 8 işlem ve 60 sn; tekrar
+eden çöplerin birden denenmesinden önce ölçüldü):
 
 | Dosya başına çöp | Rastgele bayt | Tek bayt tekrarı | Desen tekrarı | Yanlış doğrulanan |
 |---|---|---|---|---|

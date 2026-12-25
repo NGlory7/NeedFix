@@ -297,17 +297,22 @@ that came back byte for byte:
 |---|---|---|---|---|
 | 1 | 100/100 | 100/100 | 100/100 | 0 |
 | 2 | 100/100 | 100/100 | 100/100 | 0 |
-| 3 | 18/25 | 14/25 | 16/25 | 0 |
-| 4 | 4/10 | 7/10 | 4/10 | 0 |
-| 6 | 3/10 | 3/10 | 1/10 | 0 |
-| 10 | 1/10 | 1/10 | 1/10 | 0 |
+| 3 | 17/23 | 22/23 | 21/23 | 0 |
+| 4 | 6/10 | 8/10 | 7/10 | 0 |
+| 6 | 4/10 | 8/10 | 7/10 | 0 |
+| 10 | 2/10 | 6/10 | 5/10 | 0 |
+
+Junk that repeats itself, whatever its bytes are, hardly ever occurs in compressed data. So all of
+it is tried at once, and the checksum decides. The rows from 3 insertions on were measured with
+that on 2026-12-25, with a smaller sample.
 
 Every file got one process and 60 seconds; `repair` uses up to 8 processes. The settings of
 the search were chosen with files from the same folder, so expect less on other pictures.
 
 Most of these pictures are small icons. Photos tell more to someone who looks at them. On the
 same computer, 8 photos below `C:/Windows/Web` were turned into PNG files of at most 420
-pixels (about 100 KB, one chunk; `bench --as-png 420`, seed 2, 8 processes and 60 s each):
+pixels (about 100 KB, one chunk; `bench --as-png 420`, seed 2, 8 processes and 60 s each; before
+junk that repeats itself was tried at once):
 
 | Insertions per file | Random bytes | One byte repeated | Pattern repeated | Wrongly verified |
 |---|---|---|---|---|
