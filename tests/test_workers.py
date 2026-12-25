@@ -1,6 +1,8 @@
 import multiprocessing
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -121,3 +123,57 @@ def test_other_threads_start_processes_as_well():
     thread.start()
     thread.join(60)
     assert found == [2, 4, 6]
+
+
+_CLOSED_EARLY = """
+import os, sys, time
+from needfix import workers
+from needfix.workers import Team
+
+class Enough(Exception):
+    pass
+
+def work(_, size):
+    return bytes(size)
+
+def check():
+    if got and time.monotonic() > got[0] + 0.5:
+        raise Enough
+
+if __name__ == "__mp_main__":  # in the other processes, before they have taken over anything
+    try:
+        os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL))
+    except FileExistsError:
+        time.sleep(3)  # the second process is still starting when the first one works
+
+got = []
+make = workers.ProcessPoolExecutor
+
+def slowly(*args, **options):
+    # Between seeing a result and reading it, there usually are only microseconds.
+    pool = make(*args, **options)
+    reader = pool._result_queue._reader
+    read = reader.recv
+    reader.recv = lambda: (time.sleep(0.3), read())[1]
+    return pool
+
+if __name__ == "__main__":
+    workers.ProcessPoolExecutor = slowly
+    try:
+        with Team(work, None, 2) as team:
+            for _ in team.map([3_000_000] * 300, check):
+                got.append(time.monotonic())
+    except Enough:
+        print("closed", flush=True)
+"""
+
+
+@pytest.mark.parametrize("attempt", range(4))
+def test_a_team_ends_while_one_starts_and_another_one_sends(attempt, tmp_path):
+    """The one that starts has not taken over its end of the pipe yet. This program keeps it
+    open, and would wait for the rest of the result for ever."""
+    script = tmp_path / "closed_early.py"
+    script.write_text(_CLOSED_EARLY, "utf-8")
+    command = [sys.executable, str(script), str(tmp_path / "first")]
+    done = subprocess.run(command, capture_output=True, timeout=20, check=False)
+    assert (done.returncode, done.stdout.split(), done.stderr) == (0, [b"closed"], b"")

@@ -16,6 +16,8 @@ Something may be added at any time. Every report says in `version` which format 
 - A partial PNG, GIF or BMP result comes with `<name>.preview.png`, which shows the part of the picture
   that opens. Most programs refuse the result itself. The repair screen offers the same after saving.
 - Fixed: Ctrl+C while the processes of a search were starting could print an error of Python.
+- Fixed: on Windows, a repair could wait for ever at its end if another process was just starting.
+  This was rare, and is probably in all versions since 0.6.0.
 - All JSON reports have a `version`, and repair reports have a `preview`.
 
 ## 0.13.0 (2026-12-25)

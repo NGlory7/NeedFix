@@ -1,8 +1,10 @@
 """Processes that share long calculations."""
 
+import ctypes
 import multiprocessing
 import os
 import signal
+import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
@@ -17,6 +19,8 @@ MAX_JOBS = 61
 CONTEXT = multiprocessing.get_context("spawn")
 """Start fresh processes on every system. Copies of a running one can break on Linux."""
 _CHECK_INTERVAL = 0.2
+_PATIENCE = 2.0
+"""Seconds. The thread of a pool usually ends in some hundredths of one."""
 
 type Check = Callable[[], None]
 """Long calculations call it again and again. It ends them with an exception."""
@@ -53,18 +57,36 @@ def uninterrupted() -> Iterator[None]:
 def end_pool(pool: ProcessPoolExecutor) -> None:
     """End the processes of a pool at once, whatever they are doing.
 
-    Only the pool itself waits for them. If two threads wait for one process, Python can
+    Only the thread of the pool waits for them. If two threads wait for one process, Python can
     take it for running for ever.
     """
-    processes: dict[int, multiprocessing.Process] = getattr(pool, "_processes", None) or {}
-    for process in list(processes.values()):
-        process.terminate()
-    # One of them may have been sending a result. As long as this process could send something
-    # itself, the pool waits for the rest of it for ever.
-    results: Any = getattr(pool, "_result_queue", None)
-    if writer := getattr(results, "_writer", None):
-        writer.close()
-    pool.shutdown(cancel_futures=True)
+    with uninterrupted():  # half ended, it would keep this program from ending
+        processes: dict[int, multiprocessing.Process] = getattr(pool, "_processes", None) or {}
+        thread: threading.Thread | None = getattr(pool, "_executor_manager_thread", None)
+        results: Any = getattr(pool, "_result_queue", None)
+        for process in list(processes.values()):
+            process.terminate()
+        # One of them may have been sending a result. As long as somebody could send something,
+        # the thread waits for the rest of it for ever. That includes this process.
+        if results is not None:
+            results._writer.close()
+        pool.shutdown(wait=False, cancel_futures=True)
+        if thread is None:
+            return
+        thread.join(_PATIENCE)
+        while thread.is_alive():
+            # A process that was still starting had not taken over its end of the pipe. On
+            # Windows this one keeps it then, and nobody knows its number.
+            _stop_reading(results._reader)
+            thread.join(_PATIENCE)
+
+
+def _stop_reading(connection: Any) -> None:
+    """Let another thread give up that waits for something from this connection."""
+    if sys.platform == "win32":
+        cancel = ctypes.WinDLL("kernel32").CancelIoEx
+        cancel.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        cancel(connection.fileno(), None)
 
 
 def run_all[T, R](function: Callable[[T], R], items: Iterable[T], jobs: int) -> Iterator[R]:
