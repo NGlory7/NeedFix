@@ -1,6 +1,7 @@
 """Repair files on the disk: one, or all of a folder."""
 
 import re
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -12,6 +13,7 @@ from needfix.extra import Extra, find_extra
 from needfix.files import check_output, read_input, write_output
 from needfix.formats import Outcome, RepairResult, repair
 from needfix.identify import FileType, Identification, SignatureMatch, identify
+from needfix.waiting import waiting
 
 _SUFFIXES = {FileType.JPEG: ".jpg", FileType.GIF: ".gif", FileType.BMP: ".bmp"}
 """How the names of repaired files end. All others end with `.png`."""
@@ -80,7 +82,8 @@ def repair_file(
     file_type = options.file_type or (found.best.type if found.best else None)
     if file_type is None:
         return None
-    result = repair(file_type, data, time.monotonic() + options.budget, options.jobs)
+    with waiting(source.name, sys.stderr):
+        result = repair(file_type, data, time.monotonic() + options.budget, options.jobs)
     extra = find_extra(data, result.edits)
     extra_output = None
     if extra and options.extra:

@@ -2,7 +2,6 @@
 /* The repair screen. It shows what the program knows and sends the decisions back.
    All texts come from the program, and nothing is loaded from any other place. */
 
-const $ = (id) => document.getElementById(id);
 const THUMB_WIDTH = 480;
 const FIRST_CHOICES = 6;
 const MOST_MARKED = 12;
@@ -22,38 +21,10 @@ let aimed = null; // { row, column } that the keyboard points at
 let dragFrom = null;
 let busy = false;
 let saving = false;
+let saved = false; // whether the file was saved as it is now
 let returnFocus = false; // whether the buttons in use were replaced by new ones
 
-/* --- talking to the program ---------------------------------------------- */
-
-const token = (() => {
-  const given = location.hash.slice(1);
-  if (given) {
-    sessionStorage.setItem("needfix", given);
-    history.replaceState(null, "", location.pathname);
-  }
-  return given || sessionStorage.getItem("needfix") || "";
-})();
-
-class Refused extends Error {
-  constructor(answer, status) {
-    super(answer.error);
-    this.reason = answer.reason;
-    this.status = status;
-  }
-}
-
-async function ask(path, body) {
-  const options = { headers: { "X-NeedFix-Token": token }, cache: "no-store" };
-  if (body !== undefined) {
-    options.method = "POST";
-    options.headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(body);
-  }
-  const answer = await fetch(path, options);
-  if (!answer.ok) throw new Refused(await answer.json(), answer.status);
-  return answer;
-}
+/* --- pictures ------------------------------------------------------------- */
 
 const pictures = new Map(); // address -> promise of a blob address, for one version
 
@@ -87,25 +58,6 @@ const unchecked = () => file.kind !== "PNG" && view.size && !view.can_guess && !
 const placeOf = (row, column) => (inSquares() ? { row, column } : { row });
 const rowText = (row) => row + 1;
 
-function element(name, className, text) {
-  const made = document.createElement(name);
-  if (className) made.className = className;
-  if (text !== undefined) made.textContent = text;
-  return made;
-}
-
-function button(text, className, action) {
-  const made = element("button", className, text);
-  made.type = "button";
-  made.onclick = action;
-  return made;
-}
-
-function note(text, ...buttons) {
-  $("note").replaceChildren(element("span", "", text), ...buttons);
-  $("note").hidden = false;
-}
-
 /* --- decisions ------------------------------------------------------------ */
 
 async function act(path, body) {
@@ -129,14 +81,56 @@ const undo = () => view.can_undo && !busy && act("/api/undo", {});
 const turnTo = (page) => view.page && !working() && act("/api/turn", { page });
 const lookAt = (spot) => view.can_guess && !working() && act("/api/look", spot);
 
+const written = async (force) => (await ask("/api/save", { force })).json();
+
+/* A dropped file has no folder that is known, so the browser saves the result. */
+async function fetchFile(path, name) {
+  const answer = await ask(path);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await answer.blob());
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  return answer;
+}
+
+async function download() {
+  const answer = await fetchFile("/api/result", file.download);
+  const path = say("downloads", { name: file.download });
+  return { path, outcome: answer.headers.get("X-NeedFix-Outcome") };
+}
+
+/* Go back to where another file can be dropped. */
+async function leave(sure) {
+  if (!sure && !saved && view && view.size) {
+    const cancel = button(texts.cancel, "", () => ($("note").hidden = true));
+    note(texts.leave_unsaved, button(texts.leave, "", () => leave(true)), cancel);
+    return;
+  }
+  try {
+    await ask("/api/close", {});
+  } catch (error) {
+    if (!(error instanceof Refused)) return note(texts.lost);
+  }
+  location.reload();
+}
+
 async function save(force) {
   if (saving) return;
   saving = true;
   drawTop();
   try {
-    const { path, outcome } = await (await ask("/api/save", { force })).json();
+    const { path, outcome } = file.download ? await download() : await written(force);
+    saved = true;
     const checked = outcome === "opens" && inSquares() ? "saved_check" : "saved_partial";
-    note(say(outcome === "verified" ? "saved" : checked, { path }));
+    const text = say(outcome === "verified" ? "saved" : checked, { path });
+    note(text);
+    // The file is saved, so nothing that goes wrong from here on is worth a word.
+    const extra = await ask("/api/extra").then((a) => a.json()).catch(() => null);
+    if (extra?.text) {
+      const take = () => fetchFile("/api/extra/file", extra.name).catch(() => note(texts.lost));
+      note(text + ". " + extra.text, button(texts.save_extra, "", take));
+    }
   } catch (error) {
     if (error.reason !== "exists") {
       note(error instanceof Refused ? error.message : texts.lost);
@@ -150,11 +144,14 @@ async function save(force) {
   }
 }
 
+const deleted = ({ cuts }) => cuts.map(({ offset, length }) => offset + "+" + length).join();
+
 /* A new view from the program. */
 function take(next) {
   if (view && next.version <= view.version) return;
   const before = view;
   view = next;
+  if (!before || deleted(before) !== deleted(view)) saved = false;
   forgetPictures();
   shown = null;
   aimed = null;
@@ -665,6 +662,7 @@ const byteUnder = (event) => {
 function listen() {
   $("undo").onclick = undo;
   $("save").onclick = () => save(false);
+  $("another").onclick = () => leave(false);
   $("startDown").onclick = () => nudge(-1, 0);
   $("startUp").onclick = () => nudge(1, 0);
   $("lengthDown").onclick = () => nudge(0, -1);
@@ -757,7 +755,8 @@ async function follow() {
       take(await (await ask("/api/view?after=" + (view ? view.version : 0))).json());
       if (!$("note").hidden && $("note").dataset.lost) $("note").hidden = true;
       delete $("note").dataset.lost;
-    } catch {
+    } catch (error) {
+      if (error.reason === "other") return note(error.message);
       note(texts.lost);
       $("note").dataset.lost = "yes";
       await new Promise((resolve) => setTimeout(resolve, 2000));

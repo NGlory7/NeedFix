@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ texts.title }}</title>
+<link rel="stylesheet" href="/static/page.css">
+<script src="/static/talk.js" defer></script>
+<script src="/static/start.js" defer></script>
+</head>
+<body class="empty" data-file="{{ file }}" data-no-key="{{ texts.no_key }}" data-lost="{{ texts.lost }}"
+  data-drop="{{ texts.drop }}" data-drop-now="{{ texts.drop_now }}" data-opening="{{ texts.opening }}"
+  data-one-only="{{ texts.one_only }}" data-unreadable="{{ texts.unreadable }}">
+<div class="note" id="note" role="alert" hidden></div>
+<header class="top"><h1 class="file">NeedFix</h1></header>
+<main class="start">
+  <input type="file" id="pick" class="unseen">
+  <label class="drop" id="drop" for="pick">
+    <span class="tape" aria-hidden="true">
+      <b>89</b><b>50</b><i>9D</i><b>4E</b><b>47</b><b>0D</b><i>5A</i><i>11</i><b>0A</b><b>1A</b><i>7E</i><b>0A</b>
+    </span>
+    <strong id="call" role="status">{{ texts.drop }}</strong>
+    <span class="solid">{{ texts.pick }}</span>
+  </label>
+  <p>{{ texts.about }}</p>
+  <p>{{ texts.stays_here }}</p>
+</main>
+</body>
+</html>

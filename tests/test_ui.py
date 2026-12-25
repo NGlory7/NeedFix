@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from importlib import resources
 
@@ -16,6 +17,7 @@ from PIL import Image
 
 from needfix import messages
 from needfix.cli import main
+from needfix.errors import NeedFixError
 from needfix.identify import FileType
 from needfix.screens import open_session
 from needfix.session import Phase
@@ -23,10 +25,19 @@ from needfix.session import Phase
 flask = pytest.importorskip("flask")
 
 from needfix.ui.app import create_app  # noqa: E402
+from needfix.ui.desk import Desk, Job, OtherFileError  # noqa: E402
 
 TOKEN = "t" * 43
 KEY = {"X-NeedFix-Token": TOKEN}
-GETS = ["/api/start", "/api/view", "/api/bytes?start=0&count=16", "/api/picture"]
+GETS = [
+    "/api/start",
+    "/api/view",
+    "/api/bytes?start=0&count=16",
+    "/api/picture",
+    "/api/result",
+    "/api/extra",
+    "/api/extra/file",
+]
 POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/turn", "/api/undo", "/api/save"]
 
 
@@ -46,7 +57,6 @@ class Screen:
     def __init__(self, data, tmp_path, budget=0.1, file_type=FileType.PNG):
         self.output = tmp_path / "a.fixed.png"
         self.session = open_session(file_type, data, budget, 1)
-        self.session.start()
 
         def save(content, force):
             if self.output.exists() and not force:
@@ -54,7 +64,15 @@ class Screen:
             self.output.write_bytes(content)
             return self.output
 
-        self.app = create_app(self.session, TOKEN, save, "a.bin")
+        def open_dropped(name, content):
+            if content[:1] != data[:1]:
+                raise NeedFixError("Bu dosya tanınmadı.")
+            session = open_session(file_type, content, budget, 1)
+            return Job(session, name, download=f"{name}.fixed.png")
+
+        self.desk = Desk(open_dropped, Job(self.session, "a.bin", save))
+        self.desk.start()
+        self.app = create_app(self.desk, TOKEN)
         self.client = self.app.test_client()
 
     def get(self, path, **options):
@@ -141,9 +159,10 @@ def test_ui_opens_a_jpeg_file(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr("needfix.ui.app.serve", lambda *args: calls.append(args))
     assert main(["ui", str(source), "--no-browser"]) == 0
-    session, save, name, open_browser = calls[0]
-    assert session.kind == "JPEG" and name == "a.bin" and not open_browser
-    assert save(b"new", False) == (tmp_path / "a.fixed.jpg").resolve()
+    desk, open_browser = calls[0]
+    job = desk.now[1]
+    assert job.session.kind == "JPEG" and job.name == "a.bin" and not open_browser
+    assert job.save(b"new", False) == (tmp_path / "a.fixed.jpg").resolve()
 
 
 @pytest.mark.parametrize(("make", "suffix"), [(gif, "gif"), (bmp, "bmp")])
@@ -153,9 +172,9 @@ def test_ui_opens_gif_and_bmp_files(tmp_path, monkeypatch, make, suffix):
     calls = []
     monkeypatch.setattr("needfix.ui.app.serve", lambda *args: calls.append(args))
     assert main(["ui", str(source), "--no-browser"]) == 0
-    session, save, *_ = calls[0]
-    assert session.kind == suffix.upper()
-    assert save(b"new", False) == (tmp_path / f"a.fixed.{suffix}").resolve()
+    job = calls[0][0].now[1]
+    assert job.session.kind == suffix.upper()
+    assert job.save(b"new", False) == (tmp_path / f"a.fixed.{suffix}").resolve()
 
 
 def test_pictures_of_an_animation(tmp_path):
@@ -195,7 +214,7 @@ def test_texts_fit_the_type_of_the_file():
         assert ("JPEG" in " ".join(of_kind[k] for k in ("check_about", "ask_about_spot"))) is (
             kind in ("PNG", "JPEG")
         )
-    assert "BMP" in texts["BMP"]["unchecked_about"]
+        assert (kind if kind != "PNG" else "JPEG") in of_kind["unchecked_about"]
 
 
 def test_requests_without_the_token_are_refused(screen):
@@ -376,7 +395,14 @@ def test_interrupt_stops_server_and_workers(tmp_path, capsys, monkeypatch):
 
 def page_files():
     root = resources.files("needfix.ui")
-    names = ("templates/page.html", "static/page.css", "static/page.js")
+    names = (
+        "templates/page.html",
+        "templates/start.html",
+        "static/page.css",
+        "static/page.js",
+        "static/start.js",
+        "static/talk.js",
+    )
     return {name: root.joinpath(name).read_text("utf-8") for name in names}
 
 
@@ -397,6 +423,11 @@ def test_every_text_is_defined_and_used():
     assert set(texts) <= used | strings | owners
 
 
+def test_every_text_of_the_first_page_is_used():
+    page = page_files()["templates/start.html"]
+    assert set(re.findall(r"texts\.(\w+)", page)) == set(messages.START_TEXTS)
+
+
 def test_texts_are_written_in_one_place():
     for name, content in page_files().items():
         letters = re.findall(r"[çğıöşüÇĞİÖŞÜâ]", content)
@@ -409,6 +440,127 @@ def test_page_names_its_buttons(screen):
     for button in re.findall(r"<button[^>]*>([^<]*)</button>", page):
         assert button.strip() or 'id="save"' in page  # the script names this one
     assert page.count('aria-label=""') == 0
+
+
+# Dropping files.
+
+BASE = "http://127.0.0.1:5000"
+
+
+def drop(screen, content, name="b", **headers):
+    path = "/api/open?" + urllib.parse.urlencode({"name": name})
+    return screen.client.post(path, data=content, headers=KEY | headers, base_url=BASE)
+
+
+def page_of(screen):
+    text = screen.client.get("/", base_url=BASE).text
+    return re.search(r'data-file="(\d+)"', text)[1], 'type="file"' in text
+
+
+def test_a_file_is_dropped_repaired_and_downloaded(screen):
+    number, is_empty = page_of(screen)
+    assert not is_empty and screen.get("/api/start").get_json()["download"] is None
+    assert screen.post("/api/close").status_code == 200
+    assert not screen.session._thread.is_alive()
+    other, is_empty = page_of(screen)
+    assert is_empty and other != number
+    for path in GETS:
+        answer = screen.get(path)
+        assert answer.status_code == 409 and answer.get_json()["reason"] == "other"
+    data, _ = damaged(png_of_kind("sixteen-bit"), (2000,))
+    assert drop(screen, data, "C:\\ctf\\a/ü <b>.dat").status_code == 200
+    start = screen.get("/api/start").get_json()
+    assert start["name"] == "ü <b>.dat" and start["download"] == "ü <b>.dat.fixed.png"
+    assert start["length"] == len(data) and not page_of(screen)[1]
+    screen.view()
+    result = screen.get("/api/result")
+    assert result.data == png_of_kind("sixteen-bit")
+    assert result.headers["X-NeedFix-Outcome"] == "verified"
+    # Nobody knows where the file came from.
+    assert screen.post("/api/save", force=True).status_code == 400
+    assert not screen.output.exists()
+
+
+def test_hidden_data_is_offered_after_saving(tmp_path):
+    hidden = b"PK\x03\x04" + bytes(range(100))
+    screen = Screen(png() + hidden, tmp_path)
+    try:
+        screen.view()
+        assert screen.post("/api/save").status_code == 200
+        extra = screen.get("/api/extra").get_json()
+        assert "ZIP" in extra["text"] and extra["name"] == "a.extra.zip"
+        assert screen.get("/api/extra/file").data == hidden
+    finally:
+        screen.desk.clear()
+
+
+def test_nothing_is_offered_if_nothing_is_hidden(screen):
+    screen.view()
+    assert screen.get("/api/extra").get_json() == {"text": None, "name": None}
+    assert screen.get("/api/extra/file").status_code == 404
+
+
+def test_a_page_with_another_file_cannot_change_this_one(screen):
+    number, _ = page_of(screen)
+    old = screen.desk.now[1].session
+    assert drop(screen, screen.data).status_code == 200
+    assert not old._thread.is_alive()
+    stale = KEY | {"X-NeedFix-File": number}
+    for path in GETS:
+        assert screen.client.get(path, headers=stale, base_url=BASE).status_code == 409
+    for path in POSTS:
+        answer = screen.client.post(path, json={"version": 1}, headers=stale, base_url=BASE)
+        assert answer.status_code == 409 and answer.get_json()["reason"] == "other"
+    now = KEY | {"X-NeedFix-File": page_of(screen)[0]}
+    assert screen.client.get("/api/view", headers=now, base_url=BASE).status_code == 200
+
+
+def test_a_file_that_is_refused_changes_nothing(screen, monkeypatch):
+    before = screen.desk.now
+    refused = drop(screen, b"nothing known")
+    assert refused.status_code == 400 and "tan" in refused.get_json()["error"]
+    monkeypatch.setitem(screen.app.config, "MAX_CONTENT_LENGTH", 1000)
+    large = drop(screen, screen.data)
+    assert large.status_code == 413 and "50 MB" in large.get_json()["error"]
+    assert screen.desk.now == before and screen.get("/api/view").status_code == 200
+    path = "/api/open?name=a"
+    assert screen.client.post(path, data=screen.data, base_url=BASE).status_code == 403
+    assert screen.desk.now == before
+
+
+def test_a_slow_drop_does_not_replace_a_newer_file(screen):
+    """Another tab has opened a file while this one was still being sent."""
+    number = screen.desk.now[0]
+    screen.desk.put("newer", screen.data)
+    before = screen.desk.now
+    with pytest.raises(OtherFileError):
+        screen.desk.put("older", screen.data, number)
+    assert screen.desk.now == before
+    screen.desk.put("newest", screen.data, before[0])
+    assert screen.desk.now[1].name == "newest"
+
+
+def test_other_requests_stay_small(screen):
+    body = {"version": 1, "more": "x" * 5000}
+    answer = screen.post("/api/undo", **body)
+    assert answer.status_code == 413
+
+
+def test_ui_without_a_file(monkeypatch, tmp_path, capsys):
+    seen = []
+    monkeypatch.setattr("needfix.ui.app.serve", lambda desk, open_browser: seen.append(desk))
+    assert main(["ui", "--no-browser", "--budget", "1", "--jobs", "1"]) == 0
+    [desk] = seen
+    assert desk.now[1] is None
+    for content, words in ((b"", "boş"), (b"nothing known", "PNG, JPEG, GIF")):
+        with pytest.raises(NeedFixError, match=words):
+            desk.put("a", content)
+    for content, name in ((png(), "a.fixed.png"), (gif(), "a.fixed.gif"), (bmp(), "a.fixed.bmp")):
+        desk.put("a.dat", content)
+        assert desk.now[1].download == name and desk.now[1].save is None
+    desk.clear()
+    assert main(["ui", "-o", str(tmp_path / "x.png")]) == 2
+    assert "-o" in capsys.readouterr().err
 
 
 def test_two_saves_at_once_do_not_collide(screen):

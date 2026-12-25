@@ -5,15 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NeedFix</title>
 <link rel="stylesheet" href="/static/page.css">
+<script src="/static/talk.js" defer></script>
 <script src="/static/page.js" defer></script>
 </head>
-<body data-no-key="{{ texts.no_key }}" data-lost="{{ texts.lost }}">
+<body data-file="{{ file }}" data-no-key="{{ texts.no_key }}" data-lost="{{ texts.lost }}">
 <div class="note" id="note" role="alert" hidden></div>
 <p class="unseen" id="news" role="status"></p>
 <header class="top">
   <h1 class="file"><span id="name"></span> <small id="kind"></small></h1>
   <div class="left-over"><p id="left"></p><div class="gauge" aria-hidden="true"><i id="gauge"></i></div></div>
   <div class="actions">
+    <button type="button" class="plain" id="another">{{ texts.another }}</button>
     <button type="button" class="plain" id="undo">{{ texts.undo }}</button>
     <button type="button" class="solid" id="save"></button>
   </div>

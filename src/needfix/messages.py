@@ -102,7 +102,16 @@ UI_HELP = "dosyayı tarayıcıda, sana sorarak onarır; ekranı yalnızca bu bil
 UI_BUDGET_HELP = "sormadan önce kendi başına en fazla bu kadar saniye ara (varsayılan: %(default)s)"
 NO_BROWSER_HELP = "tarayıcıyı açma, yalnızca adresi yaz"
 UI_NOT_INSTALLED = 'Ekran için Flask gerekli. Kurmak için: python -m pip install "flask>=3.1"'
+UI_FILE_HELP = "onarılacak dosya; yazılmazsa dosya açılan sayfaya bırakılır"
+OUTPUT_NEEDS_A_FILE = "-o yalnızca komutta bir dosya verilince kullanılabilir."
 STALE = "Ekran bu arada değişti, bir daha dene."
+OTHER_FILE = "Ekranda artık başka bir dosya var. Devam etmek için sayfayı yenile."
+DROPPED_EMPTY = "Bu dosya boş."
+DROPPED_UNKNOWN = (
+    "Bu dosyada PNG, JPEG, GIF ya da BMP izi yok. Başı çok bozuksa türünü sen söyleyebilirsin: "
+    "needfix repair DOSYA --type png"
+)
+NAMELESS = "adsız"
 EXISTS = "Bu adda bir dosya zaten var."
 
 
@@ -229,6 +238,11 @@ UI_TEXTS = {
     "saved": "Kaydedildi: {path}",
     "saved_partial": "Kaydedildi, ama resim doğrulanmadı: {path}",
     "saved_check": "Kaydedildi: {path}",
+    "downloads": "İndirilenler klasörü, {name}",
+    "save_extra": "Onu da kaydet",
+    "another": "Başka dosya",
+    "leave_unsaved": "Bu dosyayı henüz kaydetmedin.",
+    "leave": "Kaydetmeden geç",
     "overwrite": "Üzerine yaz",
     "cancel": "Vazgeç",
     # the bytes
@@ -248,6 +262,21 @@ UI_TEXTS = {
     "no_key": "Bu adres eksik. Ekranı, komutun yazdığı adresle aç.",
 }
 """Every text of the repair screen. Words in braces are filled in by the page."""
+
+START_TEXTS = {
+    "title": "NeedFix",
+    "drop": "Bozuk dosyayı buraya bırak",
+    "drop_now": "Bırakabilirsin",
+    "pick": "Dosya seç",
+    "opening": "Dosya açılıyor",
+    "about": "PNG, JPEG, GIF ve BMP onarılır. Uzantısı yanlış ya da eksik olabilir.",
+    "stays_here": "Dosya bu bilgisayardan çıkmaz ve özgünü değişmez. En fazla 50 MB.",
+    "unreadable": "Bu okunamadı. Klasör bırakılamaz; dosya taşındıysa yeniden seç.",
+    "one_only": "Aynı anda tek dosya onarılabilir. Bir klasör için: needfix repair KLASÖR",
+    "lost": UI_TEXTS["lost"],
+    "no_key": UI_TEXTS["no_key"],
+}
+"""The texts of the page on which a file can be dropped."""
 
 _BITMAP_TEXTS = {
     "left_none": "Fazla bayt yok",
@@ -272,6 +301,8 @@ _BITMAP_TEXTS = {
     "bir sağlama toplamı yok. Kaymış ya da rengi bozuk bir yer görüyorsan oraya tıkla.",
 }
 _UNCHECKED = {
+    "GIF": "Bu GIF'in resim verisi okunamadı, NeedFix yalnızca başka bölümlerini onarabildi. "
+    "Resimde bozuk bir yer varsa burada düzeltilemez.",
     "BMP": "Bu, sıkıştırılmış ya da az rastlanan bir BMP. NeedFix böyle dosyaların yalnızca "
     "başlığını onarabilir. Resimde bozuk bir yer varsa burada düzeltilemez.",
 }
@@ -283,6 +314,10 @@ def ui_texts(kind: str) -> dict[str, str]:
     if kind in _UNCHECKED:
         texts["unchecked_about"] = _UNCHECKED[kind]
     return texts
+
+
+def waiting(name: str, seconds: int) -> str:
+    return f"{name} onarılıyor, {seconds} sn (durdurmak için Ctrl+C)"
 
 
 def error(problem: Exception) -> str:
@@ -349,6 +384,10 @@ def no_folder(path: Path) -> str:
 
 def would_overwrite_input(path: Path) -> str:
     return f"Çıktı, girdi dosyasının üzerine yazılamaz: {path}"
+
+
+def dropped_too_large(limit: int) -> str:
+    return f"Bu dosya çok büyük. Sınır {limit // (1024 * 1024)} MB."
 
 
 def already_exists(path: Path) -> str:
@@ -529,6 +568,10 @@ _SHORT_OUTCOMES = {
     Outcome.PARTIAL: "KISMİ",
     Outcome.FAILED: "BAŞARISIZ",
 }
+
+
+def extra_on_page(suffix: str) -> str:
+    return f"Resmin arkasında {_EXTRAS[suffix]} de var."
 
 
 def folder_healthy(file_type: FileType) -> str:

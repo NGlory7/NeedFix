@@ -102,3 +102,20 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
 }
 @media (max-width: 460px) { .frame { padding-left: 44px; } .aim { left: 44px; } .over { left: 44px; } .turn { margin-left: 0; } .notch { width: 44px; } .fault { left: 44px; } .caption, .pages { margin-left: 0; } .top .actions { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* the page without a file: junk falls out of the bytes as soon as a file is above it */
+.empty { grid-template: auto auto 1fr / minmax(0, 1fr); }
+.start { grid-row: 3; display: grid; align-content: center; justify-items: center; gap: 6px; padding: 12px 24px 14vh; text-align: center; color: var(--soft); }
+.start p { margin: 0; max-width: 60ch; }
+.drop { display: grid; justify-items: center; gap: 22px; width: min(100%, 720px); margin-bottom: 14px; padding: 44px 24px 40px; background: var(--sheet); border: 2px dashed var(--rule); color: var(--ink); cursor: pointer; }
+.drop:hover, .drop.ready { border-color: var(--ink); }
+.drop.ready { background: var(--ask-wash); }
+.drop.busy { cursor: progress; }
+.drop.busy .solid { visibility: hidden; }
+#pick:focus-visible + .drop { outline: 3px solid var(--ink); outline-offset: 3px; }
+.drop strong { font: 600 30px/1.2 var(--head); }
+.tape { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 9px; font: 500 22px/1.5 var(--mono); }
+.tape b { font-weight: inherit; }
+.tape i { font-style: normal; color: #fff; background: var(--cut); padding: 0 4px; margin: 0 -4px; transition: transform .35s ease-in, opacity .35s ease-in; }
+.ready .tape i, .busy .tape i { transform: translateY(26px) rotate(9deg); opacity: 0; }
+@media (max-width: 460px) { .drop { padding: 30px 14px; } .drop strong { font-size: 24px; } .tape { font-size: 17px; } }

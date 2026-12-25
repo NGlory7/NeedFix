@@ -205,31 +205,48 @@ def _check_report(report: Path, folders: Sequence[Path]) -> None:
 
 
 def _ui(args: argparse.Namespace) -> int:
-    source: Path = args.file
+    source: Path | None = args.file
     _check_budget(args.budget)
     _check_jobs(args.jobs)
-    data = read_input(source)
-    identification = identify(data)
-    name = output_name(source.stem, _type_of(identification))
-    output: Path = args.output or source.with_name(name)
-    # Whether another file may be overwritten is asked on the page.
-    check_output(output, source=source, force=True)
-    if identification.best is None:
-        print(messages.identification(identification))
-        return EXIT_UNRECOGNISED
+    if source is None and args.output:
+        raise NeedFixError(messages.OUTPUT_NEEDS_A_FILE)
+    data = read_input(source) if source else b""
+    file_type = None
+    if source:
+        identification = identify(data)
+        file_type = _type_of(identification)
+        output: Path = args.output or source.with_name(output_name(source.stem, file_type))
+        # Whether another file may be overwritten is asked on the page.
+        check_output(output, source=source, force=True)
+        if file_type is None:
+            print(messages.identification(identification))
+            return EXIT_UNRECOGNISED
     try:
         from needfix.ui.app import serve
+        from needfix.ui.desk import Desk, Job
     except ImportError as error:
         raise NeedFixError(messages.UI_NOT_INSTALLED) from error
 
+    def open_dropped(name: str, content: bytes) -> Job:
+        if not content:
+            raise NeedFixError(messages.DROPPED_EMPTY)
+        found = _type_of(identify(content))
+        if found is None:
+            raise NeedFixError(messages.DROPPED_UNKNOWN)
+        session = open_session(found, content, args.budget, args.jobs)
+        return Job(session, name, download=output_name(Path(name).stem, found))
+
     def save(content: bytes, force: bool) -> Path:
+        assert source
         if output.exists() and not force:
             raise FileExistsError(output)
         write_output(output, content, source=source, force=force)
         return output.resolve()
 
-    session = open_session(identification.best.type, data, args.budget, args.jobs)
-    serve(session, save, source.name, not args.no_browser)
+    job = None
+    if source and file_type:
+        job = Job(open_session(file_type, data, args.budget, args.jobs), source.name, save)
+    serve(Desk(open_dropped, job), not args.no_browser)
     return EXIT_OK
 
 
@@ -273,7 +290,7 @@ def _build_parser() -> argparse.ArgumentParser:
     command.set_defaults(run=_repair)
 
     command = commands.add_parser("ui", help=messages.UI_HELP)
-    command.add_argument("file", type=Path, metavar="DOSYA", help=messages.FILE_HELP)
+    command.add_argument("file", type=Path, nargs="?", metavar="DOSYA", help=messages.UI_FILE_HELP)
     command.add_argument("-o", "--output", type=Path, metavar="ÇIKTI", help=messages.OUTPUT_HELP)
     command.add_argument(
         "--budget",
