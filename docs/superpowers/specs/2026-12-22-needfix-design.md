@@ -1,7 +1,7 @@
 # NeedFix: Tasarım Belgesi
 
 - **Tarih:** 2026-12-22
-- **Durum:** Onaylandı (2026-12-22)
+- **Durum:** Onaylandı (2026-12-22), bütün fazları v1.0.0 ile tamamlandı (2026-12-26)
 - **Kapsam:** v1.0
 
 ## 1. Amaç
@@ -42,6 +42,7 @@ Fikir bir CTF sorusundan geldi: uzantısız bir dosyanın içine her yere fazlad
 |---|---|
 | Araya eklenmiş çöp baytlar, hangi baytlar olursa olsun | Otomatik denenir, çözülemeyen yer ekrana bırakılır |
 | Başlıktaki sabit baytların bozulması veya silinmesi | Otomatik |
+| Başlıktaki sayıların üstüne yazılması (boy, uzunluklar) | Otomatik, ama ancak dosyanın geri kalanı o sayıyla çelişiyorsa. JPEG'in kendine özel tabloları ve GIF'in birkaç alanı geri getirilemez |
 | Gövdede üzerine yazma, dosya sonunun kesilmesi | Onarılmaz, raporlanır |
 
 Bunlar aynı dosyada birlikte bulunabilir.
@@ -250,7 +251,7 @@ Her format aynı arayüzü sağlar: başlığı onar, yapıyı çıkar, aday diz
 
 Girdi güvenilmeyen dosyadır.
 
-- Dosya sınırı varsayılan 50 MB, açılmış görsel sınırı 100 megapiksel; ikisi de seçenekle değişir. Böylece küçük bir dosyanın belleği doldurması önlenir.
+- Dosya sınırı 50 MB, açılmış görsel sınırı 100 megapikseldir; ikisi de sabittir. Böylece küçük bir dosyanın belleği doldurması önlenir.
 - Aramanın süre bütçesi vardır (varsayılan 60 sn, `--budget`). Süre dolunca eldeki en iyi sonuç KISMİ olarak döner.
 - Bozuk girdi hiçbir zaman Python hata dökümü üretmez, anlaşılır bir mesaj verir.
 - Ekran yalnızca `127.0.0.1` üzerinde çalışır, açılışta üretilen gizli bir anahtar ister ve `Host` başlığını denetler. Böylece başka bir web sitesi araca erişemez.
@@ -269,7 +270,7 @@ Girdi güvenilmeyen dosyadır.
 | PNG, parça başına tek ekleme, birebir geri gelme | ≥ %99 |
 | PNG, aynı IDAT'ta 2 ekleme, birebir geri gelme | ≥ %99 |
 | PNG, aynı IDAT'ta 3 ekleme, birebir geri gelme | ≥ %60 |
-| PNG, 10 dağınık ekleme, birebir geri gelme | Hedef yok; ölçülen 0/30 |
+| PNG, 10 dağınık ekleme, birebir geri gelme | Hedef yok; Faz 4'te ölçülen 0/30 |
 | Sağlam JPEG'in değiştirilmesi | 0 (en az 200 dosyada) |
 | Düz JPEG, 1 dağınık ekleme, resmin en az %95'i doğru | ≥ %90 |
 | Düz JPEG, 3 dağınık ekleme, resmin en az %95'i doğru | ≥ %75 |
@@ -297,6 +298,8 @@ Girdi güvenilmeyen dosyadır.
 
 **Faz 10 sonunda:** Başından 20 bayt kesilmiş 400 JPEG'in 385'i, 400 PNG'nin hepsi tanındı; resim olmayan 3.251 dosyanın hiçbiri resim sanılmadı. JPEG'in ilk dört baytı büyük sıkıştırılmış verilerde rastgele çıktığı için, dosyanın içinde bütün bir JPEG olduğu ancak ilk parçasını başka bir parça izliyorsa kabul edilir.
 
+**Faz 8 sonunda ölçülen** (bütün türler tek sürümle, ayrıntılar [ölçümler belgesinde](../../measurements.tr.md)): Yanlış DOĞRULANDI 0; PNG'de 1 ve 2 eklemede 576/576, 3 eklemede 514/576. Yukarıdaki hedeflerden yalnızca biri tutmadı: 10 eklemeli JPEG, 63/174 (%36; fotoğraflarda 28/51). Bu kez kuralları seçerken hiç kullanılmamış görseller de ölçüldü ve iki şey gösterdi. GIF'te iki hata çıktı, düzeltildi ve GIF yeniden ölçüldü. Kendine özel tablo taşıyan JPEG'lerde o tablolara yazılmış yanlış bir bayt düzelmiyor (gerçek dosyalarda 94/210, Pillow'un ürettiklerinde 193/200); bu, 1.0.0'da bilinen bir sınır olarak kaldı. Bağımsız incelemenin bulduğu 7 önemli hata sürümden önce testiyle düzeltildi.
+
 ## 12. Fazlar
 
 Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketlenir ve GitHub'a gönderilir.
@@ -316,7 +319,7 @@ Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketle
 | 6b | GIF ve BMP için onarım ekranı | v0.11.0 |
 | 9 | Kolay kullanım (kullanıcının 25 Aralık'taki isteğiyle eklendi) | v0.12.0 |
 | 10 | Başı kaybolmuş dosyanın türü, PNG'de kendini tekrar eden çöp | v0.13.0 |
-| 8 | Belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
+| 8 | Başlıkta üstüne yazılmış sayılar, belgeler, ölçüm sonuçları, sürüm | v1.0.0 |
 
 ## 13. Riskler
 
