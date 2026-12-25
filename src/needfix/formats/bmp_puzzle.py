@@ -59,6 +59,18 @@ class BmpPuzzle:
                 break
         return found
 
+    def finish(
+        self, deletions: Deletions, fixed: Deletions, banned: Deletions, stopped: Stopped
+    ) -> Deletions:
+        return deletions  # they are always complete
+
+    def trouble(self, deletions: Deletions) -> tuple[int, int] | None:
+        return None
+
+    def in_front(self, deletions: Deletions, spot: tuple[int, int]) -> Deletions:
+        place = with_removed(self._place(*spot) + self._start, deletions)
+        return tuple(cut for cut in deletions if cut[0] <= place)
+
     @staticmethod
     def _gone(place: int, deletions: Deletions) -> int:
         return sum(length for offset, length in deletions if offset <= place)
@@ -114,7 +126,10 @@ class BmpPuzzle:
         behind = offset + length >= len(self._data) - self._info.extra
         return "trailing" if behind else "junk"
 
-    def image(self, deletions: Deletions) -> Image.Image:
+    def numbers(self, deletions: Deletions) -> bytes:
+        return b""
+
+    def image(self, deletions: Deletions, palette: bytes | None = None) -> Image.Image:
         info = self._info
         pixels = remove(self._data, deletions)[self._start :].ljust(info.size, b"\0")
         data = self._head + pixels

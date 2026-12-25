@@ -270,6 +270,23 @@ def test_huge_sizes_are_refused():
         repair(data, time.monotonic() + 5)
 
 
+def test_junk_that_looks_like_the_end_of_the_picture():
+    """It is cheaper to believe it than to find all the junk behind it."""
+    original = gif(Frame(picture(300, 220)))
+    [part] = pictures(original)
+    rng = random.Random(5)
+    data = original
+    # Behind it, a picture seems to begin that is far too large.
+    false_end = b"\x05\x81\x27\x9a\x33\x64\x00\x2c" + bytes((9, 1, 7, 0, 80, 200, 99, 1, 0, 8))
+    junk = [(block, 77, rng.randbytes(9)) for block in (60, 50, 40, 30)]
+    for block, place, piece in (*junk, (12, 0, false_end)):
+        place += part.data + 256 * block
+        data = data[:place] + piece + data[place:]
+    result = repaired(data)
+    assert result.outcome is Outcome.OPENS
+    assert right_share(original, result.data) > 0.95
+
+
 def test_time_limit_is_kept():
     original = gif(Frame(noise(400, 300)))
     [part] = pictures(original)

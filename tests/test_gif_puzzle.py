@@ -102,6 +102,48 @@ def test_other_places_for_a_picture_that_is_not_complete():
     assert choices and puzzle.fits(choices[0])
 
 
+def test_a_wrong_place_further_back_is_found():
+    """The picture often goes wrong only at the block behind the one with the wrong place."""
+    original = photo()
+    damaged, truth = truth_of(original, places(original, 20, 34, 60), [9, 14, 7])
+    document = opened(damaged)
+    [puzzle] = document.pages
+    wrong = (truth[0][0] + 80, 9)
+    broken = (wrong, *truth[1:])
+    assert not puzzle.fits(broken)
+    row = puzzle.row_of(truth[1][0], truth) + 3
+    choices = puzzle.others(broken, (), (), (row, 10), never)
+    assert any(wrong not in cuts for cuts in choices)
+    finished = [puzzle.finish(cuts, (), (), never) for cuts in choices]
+    shares = [
+        right_share(original, apply_edits(damaged, document.edits((cuts,)))) for cuts in finished
+    ]
+    assert max(shares) > 0.97
+
+
+def test_what_is_chosen_stays_and_the_rest_is_found():
+    original = photo()
+    damaged, truth = truth_of(original, places(original, 20, 34, 60), [9, 14, 7])
+    [puzzle] = opened(damaged).pages
+    open_end = (truth[0], (truth[1][0] + 90, 14), (truth[2][0] + 90, 7))
+    found = puzzle.finish(open_end, (), (), never)
+    assert found[0] == truth[0] and puzzle.fits(found)
+    assert puzzle.finish(truth, (), (), never) == truth
+    spot = puzzle.trouble(open_end)
+    assert spot and abs(spot[0] - puzzle.row_of(truth[1][0], truth)) <= 2
+    assert puzzle.trouble(truth) is None
+
+
+def test_confirmed_by_the_picture_at_a_place():
+    original = photo()
+    damaged, truth = truth_of(original, places(original, 20, 34, 60), [9, 14, 7])
+    [puzzle] = opened(damaged).pages
+    row = puzzle.row_of(truth[1][0], truth) + 4
+    assert puzzle.in_front(truth, (row, 0)) == truth[:2]
+    assert puzzle.in_front(truth, (219, 299)) == truth
+    assert puzzle.in_front(truth, (0, 0)) == ()
+
+
 def test_every_picture_of_an_animation():
     original = animation(4, 200, 150)
     parts = pictures(original)

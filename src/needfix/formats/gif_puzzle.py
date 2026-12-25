@@ -10,13 +10,16 @@ from needfix.formats.bitmap_puzzle import MOST_CHOICES, Stopped, in_file, is_ban
 from needfix.formats.gif import MOST_REST, Picture, chain_end, content
 from needfix.formats.gif_grid import Cell, Endings, grids
 from needfix.formats.gif_lzw import Lzw
-from needfix.formats.gif_places import search
-from needfix.formats.gif_spans import Seen, Spans, Stop
-from needfix.formats.gif_tries import tries
-from needfix.formats.gif_view import stored_rows
+from needfix.formats.gif_places import go_on, other_places, search
+from needfix.formats.gif_spans import Seen, Spans
+from needfix.formats.gif_view import in_order, roughness_of_rows, stored_rows
 
 _MOST_SHIFTS = 30
-_MOST_TRIES = 200
+_MOST_BEFORE = 3
+"""The picture often goes wrong only behind the next block with junk, or the one after that."""
+_AIM, _BEHIND = 16, 24
+"""In rows: so far in front of a block, the person may still mean it, and so far behind the
+place that the person shows, the choices are followed at least."""
 _MOST_WAYS = 3
 
 
@@ -89,11 +92,15 @@ class GifPuzzle:
     def fits(self, deletions: Deletions) -> bool:
         return self._decoded(deletions)[1]
 
-    def image(self, deletions: Deletions) -> Image.Image:
+    def numbers(self, deletions: Deletions) -> bytes:
+        pixels = self._decoded(deletions)[0].ljust(self._picture.pixels, b"\0")
+        return in_order(pixels, self._picture)
+
+    def image(self, deletions: Deletions, palette: bytes | None = None) -> Image.Image:
         """What cannot be decoded is transparent."""
         pixels, _ = self._decoded(deletions)
         width, height = self.size
-        colours = self._picture.palette.ljust(768, b"\0")
+        colours = (palette or self._picture.palette).ljust(768, b"\0")
         image = Image.new("RGBA", (width, height))
         for number, row in enumerate(stored_rows(self._picture)):
             line = pixels[number * width : (number + 1) * width]
@@ -153,17 +160,15 @@ class GifPuzzle:
         if not ways:
             return []
         blocks = ways[0]
-        known = {(self._picture.data, blocks.lead), *fixed}
-        cuts = tuple(
-            (place_after(offset, fixed), length)
-            for offset, length in deletions
-            if (offset, length) not in known
-        )
         spans = Spans(blocks.data, self._picture, blocks.cells, stopped)
-        view = spans.view(cuts)
-        place = stored_rows(self._picture).index(spot[0]) * self._picture.width + spot[1]
+        view = spans.view(self._cuts_of(blocks, deletions))
+        place = self._place(spot)
+        not_here = tuple((place_after(offset, fixed), length) for offset, length in banned)
+        others = self._other_views(spans, view, place) if view.complete else []
+        if not others:
+            others = self._other_places(blocks, spans, view, place, not_here, stopped)
         found: list[Deletions] = []
-        for other in self._other_views(spans, view, place, stopped):
+        for other in others:
             whole = self._whole(blocks, other.deletions)
             allowed = not any(is_banned(*cut, banned) for cut in whole)
             if allowed and whole != deletions and whole not in found:
@@ -172,30 +177,92 @@ class GifPuzzle:
                 break
         return found
 
-    def _other_views(self, spans: Spans, view: Seen, place: int, stopped: Stopped) -> list[Seen]:
-        before = [n for n, stop in enumerate(view.stops) if stop.begin <= place]
-        if not view.stops:
+    def _other_views(self, spans: Spans, view: Seen, place: int) -> list[Seen]:
+        """Complete pictures that are shifted differently behind a block."""
+        number = max((n for n, stop in enumerate(view.stops) if stop.begin <= place), default=0)
+        if number + 1 >= len(view.stops):
             return []
-        number = before[-1] if before else 0
-        if view.complete and number + 1 < len(view.stops):
-            shifts = [shift for _, shift in spans.shifts(view, number)[:_MOST_SHIFTS]]
-            found = [next(spans.shifted(view, number, shift), None) for shift in shifts]
-            # Other places without a shift only change a few pixels, so they come last.
-            return [other for other in (*found, *spans.shifted(view, number, 0)) if other]
-        return self._other_places(spans, view, view.stops[number], stopped)
+        shifts = [shift for _, shift in spans.shifts(view, number)[:_MOST_SHIFTS]]
+        found = [next(spans.shifted(view, number, shift), None) for shift in shifts]
+        # Other places without a shift only change a few pixels, so they come last.
+        return [other for other in (*found, *spans.shifted(view, number, 0)) if other]
 
-    def _other_places(self, spans: Spans, view: Seen, stop: Stop, stopped: Stopped) -> list[Seen]:
-        """All places in one block, those that lead farthest and to the smoothest picture first."""
-        rest = tuple(cut for cut in view.deletions if cut not in stop.cuts)
-        cell = stop.cell
-        block = self._blocks.data[cell.start : cell.start + cell.size + cell.junk]
+    def _other_places(
+        self,
+        blocks: _Blocks,
+        spans: Spans,
+        view: Seen,
+        place: int,
+        banned: Deletions,
+        stopped: Stopped,
+    ) -> list[Seen]:
+        """Other places in the blocks in front of the spot, the smoothest pictures first."""
+        width = self._picture.width
+        near = [n for n, stop in enumerate(view.stops) if stop.begin <= place + _AIM * width]
         found = []
-        for number, (_, cuts, _) in enumerate(tries(stop.lzw, block, cell.junk, pairs=True)):
-            if number == _MOST_TRIES or stopped():
-                break
-            here = tuple((cell.start + place, length) for place, length in cuts)
-            if here != stop.cuts:
-                found.append(spans.view(tuple(sorted((*rest, *here)))))
-        pixels = self._picture.pixels
-        found.sort(key=lambda other: (-other.complete, pixels - len(other.light), other.roughness))
-        return found
+        for number in reversed(near[-_MOST_BEFORE:]):
+            ways = other_places(
+                blocks.data,
+                self._picture,
+                blocks.cells,
+                view.deletions,
+                number,
+                place + _BEHIND * width,
+                stopped,
+                banned,
+            )
+            for way in ways:
+                if stopped():
+                    return []
+                other = spans.view(way)
+                shift = other.stops[number + 1].begin if number + 1 < len(other.stops) else 0
+                found.append(((number, shift), other))
+        if not found:
+            return []
+        rows, pixels = min(len(other.light) for _, other in found) // width, self._picture.pixels
+        ranked = sorted(
+            found,
+            key=lambda one: roughness_of_rows(one[1].light, self._picture, 0, rows, pixels),
+        )
+        # Of those that shift the picture by the same number of pixels, only one is worth a look.
+        first = {group: other for group, other in reversed(ranked)}
+        best = [other for group, other in ranked if first[group] is other]
+        return best + [other for group, other in ranked if first[group] is not other]
+
+    # Going on after a choice.
+
+    def _cuts_of(self, blocks: _Blocks, deletions: Deletions) -> Deletions:
+        """These deletions without the fixed ones, and as they are counted without them."""
+        known = {(self._picture.data, blocks.lead), *blocks.fixed}
+        return tuple(
+            (place_after(offset, blocks.fixed), length)
+            for offset, length in deletions
+            if (offset, length) not in known
+        )
+
+    def finish(
+        self, deletions: Deletions, fixed: Deletions, banned: Deletions, stopped: Stopped
+    ) -> Deletions:
+        ways = self._read(fixed, stopped)
+        if not ways or self.fits(deletions):
+            return deletions
+        blocks = ways[0]
+        cuts = self._cuts_of(blocks, deletions)
+        not_here = tuple((place_after(place, fixed), length) for place, length in banned)
+        found = go_on(blocks.data, self._picture, blocks.cells, cuts, stopped, not_here)
+        return self._whole(blocks, found.deletions)
+
+    def _place(self, spot: tuple[int, int]) -> int:
+        """How many pixels are in front of this row and column in the file."""
+        return stored_rows(self._picture).index(spot[0]) * self._picture.width + spot[1]
+
+    def trouble(self, deletions: Deletions) -> tuple[int, int] | None:
+        pixels, complete = self._decoded(deletions)
+        if complete:
+            return None
+        row, column = divmod(min(len(pixels), self._picture.pixels - 1), self._picture.width)
+        return stored_rows(self._picture)[row], column
+
+    def in_front(self, deletions: Deletions, spot: tuple[int, int]) -> Deletions:
+        place = self._place(spot)
+        return tuple(cut for cut in deletions if len(self._decoded(deletions, cut[0])[0]) <= place)

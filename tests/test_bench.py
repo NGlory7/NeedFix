@@ -1,6 +1,7 @@
 import io
 
 import pytest
+from gifs import Frame, gif, picture
 from images import SAMPLES, jpeg_photo, png
 from PIL import Image
 
@@ -11,6 +12,8 @@ from needfix.edits import apply_edits
 from needfix.formats import Outcome, RepairResult, analyze
 from needfix.formats.png_stream import Header
 from needfix.identify import FileType, identify
+
+GIF = gif(Frame(picture()))
 
 
 @pytest.mark.parametrize(
@@ -217,3 +220,5 @@ def test_right_share():
     start = original.index(b"\xff\xda") + 14
     middle = (start + len(original)) // 2
     assert 0.2 < right_share(original, original[:middle] + b"\xff\xd9") < 0.9
+    huge = GIF[:6] + b"\x30\x80\x29\x92" + GIF[10:]
+    assert right_share(GIF, GIF) == 1 and right_share(GIF, huge) == 0

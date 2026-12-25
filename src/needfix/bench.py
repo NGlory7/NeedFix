@@ -78,7 +78,7 @@ def right_share(original: bytes, repaired: bytes) -> float:
     """How much of a picture has the right brightness, looked at in squares of 8 pixels."""
     try:
         one, other = (_brightness(data) for data in (original, repaired))
-    except (OSError, SyntaxError, ValueError):
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return 0.0
     if one.size != other.size:
         return 0.0

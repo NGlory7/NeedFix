@@ -31,7 +31,7 @@ from needfix.formats.gif import (
     palette_size,
     read_picture,
 )
-from needfix.formats.gif_colours import junk_place
+from needfix.formats.gif_colours import Colours, junk_place
 from needfix.formats.gif_grid import Endings, Grid, grids, picture_size
 from needfix.formats.gif_lzw import Lzw
 from needfix.formats.gif_places import Places, search
@@ -158,18 +158,9 @@ def _work(data: bytes, task: tuple[Picture, Grid, float]) -> Places:
     return search(data, picture, way.cells, lambda: time.monotonic() > deadline)
 
 
-@dataclass(frozen=True, slots=True)
-class _Loose:
-    """Junk among colours. Its place depends on the picture, which may be damaged as well."""
-
-    begin: int
-    damaged: bytes
-    length: int
-    place: int
-
-    @property
-    def palette(self) -> bytes:
-        return self.damaged[: self.place] + self.damaged[self.place + self.length :]
+def _edit_of(colours: Colours) -> Edit:
+    offset = colours.begin + colours.place
+    return Edit.delete(offset, colours.length, "junk", Evidence.PROBABLE)
 
 
 def _numbers(head: bytes) -> tuple[int, int]:
@@ -197,7 +188,11 @@ class _Repair:
         self._extent = (0, 0)
         self._head = data[:SCREEN]
         self._colours = b""
-        self._loose: _Loose | None = None
+        self._loose: Colours | None = None
+        """Junk among the colours of the next picture. Its place depends on the picture, which
+        may be damaged as well."""
+        self._among: list[Colours] = []
+        """All junk among colours."""
         self._known: dict[tuple[int, int], bool] = {}
         """Which pictures are healthy, by the place and the number of their pixels."""
         self._first: int | None = None
@@ -216,9 +211,10 @@ class _Repair:
             self._unsolved.append(Region("unknown", self._at, left, False, None))
         document = Document(
             self._data,
-            tuple(self._edits),
+            tuple(edit for edit in self._edits if edit not in map(_edit_of, self._among)),
             tuple(self._page(picture, way) for picture, way, _ in self._pages),
             tuple(deletions for _, _, deletions in self._pages),
+            tuple(self._with_pages(colours) for colours in self._among),
         )
         edits = document.edits(document.solutions)
         repaired = apply_edits(self._data, edits)
@@ -236,6 +232,11 @@ class _Repair:
             outcome, repaired, edits, tuple(self._unsolved), 0, 0, in_time=self._in_time
         )
         return result, document if self._pages else None
+
+    def _with_pages(self, colours: Colours) -> Colours:
+        palette = colours.palette()
+        pages = [n for n, (picture, _, _) in enumerate(self._pages) if picture.palette == palette]
+        return replace(colours, pages=tuple(pages))
 
     def _still_time(self) -> None:
         if time.monotonic() > self._deadline or self._given_up():
@@ -307,9 +308,10 @@ class _Repair:
             colours_at -= front.length
             damaged = data[colours_at : front.parts]
             place = self._place_in_colours(damaged, front.length, front.parts, head)
-            self._loose = _Loose(colours_at, damaged, front.length, place)
+            self._loose = Colours(colours_at, damaged, front.length, place)
+            self._among.append(self._loose)
             self._delete(colours_at + place, front.length)
-            self._colours = self._loose.palette
+            self._colours = self._loose.palette()
         else:
             if front.length:
                 self._delete(front.place, front.length)
@@ -428,11 +430,11 @@ class _Repair:
         assert found.picture
         if self._is_complete(found.picture):
             return found
-        before = [*self._edits], self._loose
+        before = [*self._edits], self._loose, [*self._among]
         other = self._gap(offset, endings)
         if other and other.picture and self._is_complete(other.picture):
             return other
-        self._edits, self._loose = before
+        self._edits, self._loose, self._among = before
         return found
 
     def _is_on_screen(self, found: _Next) -> bool:
@@ -513,9 +515,11 @@ class _Repair:
             damaged = data[begin:start]
             head = data[found.offset : begin]
             place = self._place_in_colours(damaged, length, start, self._head, head)
-            self._loose = _Loose(begin, damaged, length, place)
+            self._loose = Colours(begin, damaged, length, place)
+            self._among.append(self._loose)
+            picture = replace(found.picture, palette=self._loose.palette())
+            found = replace(found, picture=picture)
             place += begin
-            found = replace(found, picture=replace(found.picture, palette=self._loose.palette))
         self._delete(place, length)
         return found
 
@@ -592,34 +596,43 @@ class _Repair:
         pixels = lzw.feed(content(self._data[: begin + _MOST_PIXELS // 2], picture))
         return junk_place(damaged, length, pixels, width)
 
-    def _settle_colours(self, loose: _Loose, pixels: bytes, width: int) -> bytes | None:
+    def _settle_colours(self, loose: Colours, pixels: bytes, width: int) -> bytes | None:
         """Look for the junk among the colours again. Return them if they change."""
         self._loose = None
         place = junk_place(loose.damaged, loose.length, pixels, width)
         if place == loose.place:
             return None
-        old, new = (
-            Edit.delete(loose.begin + at, loose.length, "junk", Evidence.PROBABLE)
-            for at in (loose.place, place)
-        )
-        self._edits[self._edits.index(old)] = new
         settled = replace(loose, place=place)
-        if self._colours == loose.palette:
-            self._colours = settled.palette
-        return settled.palette
+        self._edits[self._edits.index(_edit_of(loose))] = _edit_of(settled)
+        self._among[self._among.index(loose)] = settled
+        if self._colours == loose.palette():
+            self._colours = settled.palette()
+        return settled.palette()
 
     def _repair_picture(self, picture: Picture, endings: Endings) -> int | None:
         now = time.monotonic()
-        others = min(endings.pictures_behind(picture.data), _MOST_SHARES - 1)
-        limit = now + max(0.0, self._deadline - now) / (1 + others)
-        ways = grids(self._data, picture.data, endings, lambda: time.monotonic() > limit)
+        behind = min(endings.pictures_behind(picture.data), _MOST_SHARES - 1)
+        limit = now + max(0.0, self._deadline - now) / (1 + behind)
+
+        def stopped() -> bool:
+            return time.monotonic() > limit
+
+        ways = grids(self._data, picture.data, endings, stopped)
         if time.monotonic() > limit:  # then a likely way may be missing, too
             raise _TimeIsUpError
         ways = [way for way in ways if way.cost <= 2 + _MOST_PIECES * len(way.cells)]
         if not ways:
             return self._skip(picture.offset, endings)
         way, places = self._solve(picture, ways, limit)
-        if self._loose and places.complete and picture.palette == self._loose.palette:
+        if not places.complete and places.finished and time.monotonic() < limit:
+            # Perhaps all of these ways end at the same wrong place.
+            wrong = {one.end for one in ways}
+            others = grids(self._data, picture.data, endings, stopped, wrong)
+            if others:
+                second = self._solve(picture, others, limit)
+                if second[1].complete:
+                    way, places = second
+        if self._loose and places.complete and picture.palette == self._loose.palette():
             pixels = decoded(self._data, picture, way.cells, places.deletions)
             if palette := self._settle_colours(self._loose, pixels[:_MOST_PIXELS], picture.width):
                 picture = replace(picture, palette=palette)

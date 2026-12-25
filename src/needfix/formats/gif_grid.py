@@ -8,7 +8,7 @@ is and how long, but not where in the block.
 import heapq
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 
 from needfix.formats.gif import (
@@ -31,10 +31,10 @@ _USUAL_SIZES = (255, 254)
 _PARTS = re.compile(rb"(?=\x21\xf9\x04|\x21\xff\x0b|\x21\x01\x0c|\x21\xfe|\x2c|\x3b)", re.DOTALL)
 _LONGEST_COMMENT = 40
 """In blocks. Longer ones are not worth the time to look for them everywhere."""
-_NO_END, _OPEN, _HIDDEN, _OVER = 0.5, 2.0, 2.0, 1.5
+_NO_END, _OPEN, _HIDDEN, _OVER, _DOUBTFUL = 0.5, 2.0, 2.0, 1.5, 4.0
 """What it costs, in pieces of junk, if the last byte is not there, if the blocks do not end,
 if there is something behind the end of the file, and if the next picture reaches over the side
-of the screen."""
+of the screen. If that picture has no proper end either, it is most likely none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +102,12 @@ def is_part(data: bytes, offset: int, screen: tuple[int, int]) -> bool:
     return size is not None and size[0] <= screen[0] and size[1] <= screen[1]
 
 
+def _is_whole(data: bytes, offset: int) -> bool:
+    """Whether the blocks of a picture that begins here lead to another part of the file."""
+    end = chain_end(data, offset + DESCRIPTOR + palette_size(data[offset + 9]) + 1)
+    return end is not None and data[end : end + 1] in (b"", b"\x21", b"\x2c", b"\x3b")
+
+
 class Endings:
     """All places in a file where the blocks of a picture can end."""
 
@@ -123,7 +129,7 @@ class Endings:
                     if data[offset] == PICTURE:
                         self._pictures.append(offset)
                 elif picture_size(data, offset):
-                    self._add(offset, _OVER, 0)
+                    self._add(offset, _OVER if _is_whole(data, offset) else _DOUBTFUL, 0)
             elif offset + 1 == len(data) or data.startswith(SIGNATURES, offset + 1):
                 self._add(offset, 0.0, LONGEST_JUNK)
             elif not data[offset - 1]:
@@ -182,7 +188,12 @@ class Endings:
 
 
 def _ways(
-    data: bytes, start: int, size: int, endings: Endings, stopped: Callable[[], bool]
+    data: bytes,
+    start: int,
+    size: int,
+    endings: Endings,
+    stopped: Callable[[], bool],
+    wrong_ends: Collection[int],
 ) -> Iterator[Grid]:
     """The ways through the lengths of the blocks, those with the least junk first."""
     order = 0
@@ -229,7 +240,7 @@ def _ways(
         for junk, value in enumerate(data[behind : behind + LONGEST_JUNK + 1]):
             following = behind + junk
             if not value:
-                if found := endings.get(following, size):
+                if following + 1 not in wrong_ends and (found := endings.get(following, size)):
                     new = (link, Cell(place + 1, length, junk))
                     push(cost + price(junk) + found.cost, following, lead, new, found)
             elif length == size and (value == size or following in lasts):
@@ -239,16 +250,22 @@ def _ways(
 
 
 def grids(
-    data: bytes, start: int, endings: Endings, stopped: Callable[[], bool] = never
+    data: bytes,
+    start: int,
+    endings: Endings,
+    stopped: Callable[[], bool] = never,
+    wrong_ends: Collection[int] = (),
 ) -> list[Grid]:
-    """The best ways to read the blocks that begin here, the most likely one first."""
+    """The best ways to read the blocks that begin here, the most likely one first.
+
+    None of them ends at a place that is known to be wrong."""
     if start >= len(data):
         return []
     found: list[Grid] = []
     for size in dict.fromkeys((data[start], *_USUAL_SIZES)):
         if not size:
             continue
-        for number, way in enumerate(_ways(data, start, size, endings, stopped), 1):
+        for number, way in enumerate(_ways(data, start, size, endings, stopped, wrong_ends), 1):
             if way not in found:
                 found.append(way)
             if number == _MOST_WAYS or way.cost > min(one.cost for one in found) + _MOST_MORE:
