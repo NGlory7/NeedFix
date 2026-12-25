@@ -38,6 +38,8 @@ class Environment:
         # Nothing of the environment that runs this may be found.
         kept = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "PIP_"))}
         self.variables = {**kept, "PYTHONUTF8": "1"}
+        self.plain = {**kept, "PYTHONIOENCODING": "cp1252"}
+        """A console that does not know all Turkish letters."""
 
     def run(self, *command: str, code: int = 0) -> str:
         done = subprocess.run(
@@ -46,6 +48,7 @@ class Environment:
             env=self.variables,
             capture_output=True,
             encoding="utf-8",
+            errors="replace",
             timeout=5 * PATIENCE,
         )
         shown = (done.stdout + done.stderr).strip()
@@ -61,7 +64,9 @@ class Environment:
 
 
 def check(right: bool, what: str) -> None:
-    print("ok  " if right else "BAD ", what, flush=True)
+    # Not every console knows the Turkish letters.
+    shown = what.encode("ascii", "backslashreplace").decode()
+    print("ok  " if right else "BAD ", shown, flush=True)
     if not right:
         raise SystemExit(1)
 
@@ -126,6 +131,9 @@ def main() -> None:
         where = place.run("-c", "import needfix; print(needfix.__file__)").strip()
         check(str(SOURCE) not in where, f"{version} is installed, not used from its source")
         try_repair(place)
+        place.variables, usual = place.plain, place.variables
+        check("PNG" in place.needfix("identify", "a.corrupt"), "a console without Turkish letters")
+        place.variables = usual
         check("Flask" in place.needfix("ui", "a.corrupt", code=2), "no screen without Flask")
         place.install(f"{SOURCE}[ui]")
         try_screen(place, "a.corrupt")
