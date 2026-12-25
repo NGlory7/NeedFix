@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "NGlory7" }]
 keywords = ["ctf", "forensics", "file-repair", "png", "jpeg", "gif", "bmp"]
 classifiers = [
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Natural Language :: Turkish",
   "Programming Language :: Python :: 3 :: Only",
@@ -35,7 +36,17 @@ Changelog = "https://github.com/NGlory7/NeedFix/blob/main/CHANGELOG.md"
 path = "src/needfix/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "tools", "CHANGELOG.md", "README.md", "README.tr.md", "LICENSE"]
+include = [
+  "src",
+  "tests",
+  "tools",
+  "docs/*.md",
+  "docs/images",
+  "CHANGELOG.md",
+  "README.md",
+  "README.tr.md",
+  "LICENSE",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

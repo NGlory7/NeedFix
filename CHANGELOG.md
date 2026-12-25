@@ -6,7 +6,9 @@ Something may be added at any time. Every report says in `version` which format 
 
 **Do not use 0.5.0 and 0.6.0.** They can call a wrong result verified. This was fixed in 0.6.1.
 
-## Unreleased
+## 1.0.0 (2026-12-26)
+
+The first version with stable commands.
 
 - Bytes that were written over in the header of a BMP, GIF or JPEG file are set right, such as the
   size of the picture. Before, only added bytes were found there. BMP files with a wrong height,
@@ -22,6 +24,8 @@ Something may be added at any time. Every report says in `version` which format 
   of its picture was known.
 - Fixed: a GIF picture was given up if something close to its beginning looked like its end.
 - All JSON reports have a `version`, and repair reports have a `preview`.
+- A guide to every command, and all measurements, repeated with pictures that were never used before,
+  are in `docs`.
 
 ## 0.13.0 (2026-12-25)
 
