@@ -3,7 +3,7 @@
 import re
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from needfix import messages
@@ -39,6 +39,8 @@ class Repaired:
     output: Path | None
     extra: Extra | None
     extra_output: Path | None
+    stays: bool = False
+    """Whether the output was there already and was not written again."""
 
     @property
     def is_healthy(self) -> bool:
@@ -56,6 +58,8 @@ class Entry:
     problem: str | None = None
     is_done: bool = False
     """Whether it was repaired before."""
+    is_own: bool = False
+    """Whether it was skipped because its name is that of a result."""
 
 
 def output_name(stem: str, file_type: FileType | None) -> str:
@@ -67,9 +71,12 @@ def repair_file(
 ) -> Repaired | None:
     """Repair a file, or return None if it is not known to be a picture.
 
-    What is hidden in it is written next to the output."""
+    What is hidden in it is written next to the output. If only that is missing yet, the output
+    stays as it is."""
     # Check the output first, so that nobody waits a minute for a refusal.
-    check_output(output, source=source, force=options.force)
+    hidden = _hidden_outputs(output, stem)
+    stays = output.is_file() and options.extra and not options.force and not hidden
+    check_output(output, source=source, force=options.force or stays)
     file_type = options.file_type or (found.best.type if found.best else None)
     if file_type is None:
         return None
@@ -79,13 +86,24 @@ def repair_file(
     if extra and options.extra:
         extra_output = output.with_name(f"{stem}.extra.{extra.suffix}")
         check_output(extra_output, source=source, force=options.force)
+    if stays and not extra:
+        raise NeedFixError(messages.already_exists(output))
     written = output if result.edits and result.outcome is not Outcome.FAILED else None
-    if written:
+    if written and not stays:
         write_output(written, result.data, source=source, force=options.force)
     if extra and extra_output:
         write_output(extra_output, extra.data, source=source, force=options.force)
     match = next(c.signature for c in found.candidates if c.type is file_type)
-    return Repaired(file_type, match, result, written, extra, extra_output)
+    return Repaired(file_type, match, result, written, extra, extra_output, bool(stays))
+
+
+def _hidden_outputs(output: Path, stem: str) -> bool:
+    """Whether the hidden data of this file was written before."""
+    begin = f"{stem}.extra."
+    try:
+        return any(path.name.startswith(begin) for path in output.parent.iterdir())
+    except OSError:
+        return False
 
 
 def repair_folder(folder: Path, target: Path, options: Options) -> Iterator[Entry]:
@@ -94,29 +112,52 @@ def repair_folder(folder: Path, target: Path, options: Options) -> Iterator[Entr
         raise NeedFixError(messages.TYPE_NEEDS_A_FILE)
     try:
         paths = sorted(path for path in folder.iterdir() if path.is_file())
-        target.mkdir(exist_ok=True)
     except OSError as error:
         raise NeedFixError(messages.cannot_read(folder, error)) from error
-    taken: set[Path] = set()
     for path in paths:
-        if not _OUR_OWN.search(path.name.lower()):
-            yield _entry(path, target, taken, options)
+        yield Entry(path.name, is_own=True) if is_own(path) else _entry(path, target, options)
 
 
-def _entry(path: Path, target: Path, taken: set[Path], options: Options) -> Entry:
+def is_own(path: Path) -> bool:
+    """Whether the file has a name that this program gives to what it writes."""
+    return _OUR_OWN.search(path.name.lower()) is not None
+
+
+def make_folder(target: Path) -> None:
+    """Make the folder for the results, but not the ones that it lies in."""
+    try:
+        target.mkdir(exist_ok=True)
+    except OSError as error:
+        raise NeedFixError(messages.cannot_write(target, error)) from error
+
+
+def _entry(path: Path, target: Path, options: Options) -> Entry:
+    """Repair one of many files. Whatever goes wrong with it, the others come next."""
     try:
         data = read_input(path)
         found = identify(data)
         if found.best is None:
             return Entry(path.name)
-        stem = path.stem
-        output = target / output_name(stem, found.best.type)
-        if output in taken:  # a.png and a.dat may both be damaged
-            stem = path.name
-            output = target / output_name(stem, found.best.type)
-        taken.add(output)
+        # The whole name is used, because a.png and a.dat may both be there, or come later.
+        output = target / output_name(path.name, found.best.type)
         if output.exists() and not options.force:
-            return Entry(path.name, is_done=True)
-        return Entry(path.name, repair_file(path, data, found, output, stem, options))
+            if not options.extra or _hidden_outputs(output, path.name):
+                return Entry(path.name, is_done=True)
+            try:
+                done = repair_file(path, data, found, output, path.name, options)
+            except NeedFixError:  # nothing is hidden in it
+                return Entry(path.name, is_done=True)
+            return Entry(path.name, _light(done), is_done=True)
+        return Entry(path.name, _light(repair_file(path, data, found, output, path.name, options)))
     except NeedFixError as error:
         return Entry(path.name, problem=str(error))
+    except Exception:
+        return Entry(path.name, problem=messages.UNEXPECTED)
+
+
+def _light(done: Repaired | None) -> Repaired | None:
+    """Without the content of the files, because a folder may hold thousands of them."""
+    if done is None:
+        return None
+    extra = done.extra and replace(done.extra, data=b"")
+    return replace(done, result=replace(done.result, data=b""), extra=extra)

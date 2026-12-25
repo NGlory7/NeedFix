@@ -52,6 +52,11 @@ NOT_POSITIVE = "Dosya, piksel ve işlem sayısı en az 1 olmalı."
 SAME_OUTPUTS = "Çıktı ve rapor aynı dosya olamaz."
 FOLDER_NO_PICTURE = "resim değil"
 FOLDER_DONE = "daha önce onarılmış, yeniden onarmak için: --force"
+OUTPUT_STAYS = "Onarılmış resim zaten vardı, değiştirilmedi. Yeniden yazmak için: --force"
+BAD_REPORT_NAME = (
+    "Rapor, resimlerin ya da çıktıların durduğu klasöre yalnızca .json uzantısıyla yazılabilir ve "
+    "bir resmin yerini alamaz."
+)
 TYPE_NEEDS_A_FILE = "--type tek bir dosya içindir, klasörle birlikte kullanılamaz."
 NOTHING_TO_REPAIR = "Onarılacak bir şey yok, dosya sağlam."
 NO_CHANGE = "Dosyada düzeltilebilecek bir şey bulunamadı, çıktı yazılmadı."
@@ -505,6 +510,7 @@ _EXTRAS = {
     "mp3": "bir MP3 ses dosyası",
     "elf": "bir Linux programı",
     "sqlite": "bir SQLite veritabanı",
+    "bmp": "bir BMP resmi",
     "txt": "düz metin",
     "bin": "türü bilinmeyen veri",
 }
@@ -540,13 +546,14 @@ def folder_extra(suffix: str, output: Path | None) -> str:
 
 
 def folder_summary(
-    repaired: int, healthy: int, done: int, failed: int, problems: int, others: int
+    repaired: int, healthy: int, done: int, failed: int, problems: int, own: int, others: int
 ) -> str:
     counts = (
         (healthy, "sağlam"),
         (done, "daha önce onarılmış"),
         (failed, "onarılamadı"),
         (problems, "okunamadı ya da yazılamadı"),
+        (own, "NeedFix çıktısı atlandı"),
         (others, "resim değil"),
     )
     parts = [f"{count} {what}" for count, what in counts if count]

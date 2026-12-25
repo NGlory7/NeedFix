@@ -110,17 +110,19 @@ def render_repaired(done: Repaired) -> str:
     text = render_repair(done.file_type, done.signature, done.result, done.output)
     if done.extra:
         extra = done.extra
-        text += "\n" + messages.extra_found(extra.suffix, len(extra.data), done.extra_output)
+        text += "\n" + messages.extra_found(extra.suffix, extra.length, done.extra_output)
+    if done.stays:
+        text += "\n" + messages.OUTPUT_STAYS
     return text
 
 
 def render_entry(entry: Entry) -> str:
     """One line for a file of a folder."""
     done = entry.repaired
-    if done is None:
-        text = entry.problem or (
-            messages.FOLDER_DONE if entry.is_done else messages.FOLDER_NO_PICTURE
-        )
+    if entry.problem:
+        text = entry.problem
+    elif done is None or entry.is_done:
+        text = messages.FOLDER_DONE if entry.is_done else messages.FOLDER_NO_PICTURE
     elif done.is_healthy:
         text = messages.folder_healthy(done.file_type)
     else:
@@ -132,16 +134,22 @@ def render_entry(entry: Entry) -> str:
 
 def render_folder(entries: Sequence[Entry]) -> str:
     """What was done with all files of a folder."""
-    done = [entry.repaired for entry in entries if entry.repaired]
-    left = [entry for entry in entries if not entry.repaired]
+    done = [entry.repaired for entry in entries if entry.repaired and not entry.is_done]
+    left = [entry for entry in entries if entry.is_done or not entry.repaired]
     return messages.folder_summary(
         repaired=sum(one.output is not None for one in done),
         healthy=sum(one.is_healthy for one in done),
         done=sum(entry.is_done for entry in left),
         failed=sum(one.output is None and not one.is_healthy for one in done),
         problems=sum(entry.problem is not None for entry in left),
-        others=sum(entry.problem is None and not entry.is_done for entry in left),
+        own=sum(entry.is_own for entry in left),
+        others=sum(not (entry.problem or entry.is_done or entry.is_own) for entry in left),
     )
+
+
+def entry_to_json(entry: Entry) -> dict[str, object]:
+    about = {"file": entry.name, "problem": entry.problem, "done": entry.is_done}
+    return {**about, **repaired_to_json(entry.repaired)}
 
 
 def repaired_to_json(done: Repaired | None) -> dict[str, object]:
@@ -149,7 +157,7 @@ def repaired_to_json(done: Repaired | None) -> dict[str, object]:
         return {"type": None}
     extra = done.extra and {
         "offset": done.extra.offset,
-        "length": len(done.extra.data),
+        "length": done.extra.length,
         "type": done.extra.suffix,
         "output": done.extra_output and str(done.extra_output),
     }

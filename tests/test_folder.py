@@ -7,7 +7,9 @@ from gifs import Frame, gif, picture
 from images import jpeg_photo, png
 from test_extra import archive
 
+from needfix import repairing
 from needfix.cli import main
+from needfix.repairing import Options, repair_folder
 
 JUNK = b"\x9d\x5a\x11\x7e\xc3"
 
@@ -38,7 +40,7 @@ def test_every_picture_is_repaired(folder, capsys):
     before = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
     assert main(["repair", str(folder)]) == 0
     assert (folder / "a.fixed.png").read_bytes() == png()
-    assert set(names(folder)) == {*before, "alt klasör", "a.fixed.png", "b.fixed.gif"}
+    assert set(names(folder)) == {*before, "alt klasör", "a.fixed.png", "b.dat.fixed.gif"}
     assert all((folder / name).read_bytes() == data for name, data in before.items())
     assert names(folder / "alt klasör") == ["c"]
     out = capsys.readouterr().out
@@ -66,19 +68,124 @@ def test_another_folder_for_the_results(folder, tmp_path):
     before = names(folder)
     target = tmp_path / "yeni"
     assert main(["repair", str(folder), "-o", str(target)]) == 0
-    assert names(target) == ["a.fixed.png", "b.fixed.gif"] and names(folder) == before
+    assert names(target) == ["a.fixed.png", "b.dat.fixed.gif"] and names(folder) == before
     assert main(["repair", str(folder), "-o", str(folder / "a")]) == 2
     assert main(["repair", str(folder), "-o", str(tmp_path / "yok" / "x")]) == 2
 
 
-def test_files_with_the_same_name_do_not_get_in_each_others_way(tmp_path):
-    (tmp_path / "x").write_bytes(damaged(png()))
-    (tmp_path / "x.bin").write_bytes(damaged(png(idat_size=500)))
+def test_files_with_the_same_name_do_not_get_in_each_others_way(tmp_path, capsys):
+    """The whole name is used, so nothing depends on what else is in the folder."""
+    (tmp_path / "x.png").write_bytes(damaged(png()) + archive())
+    assert main(["repair", str(tmp_path), "--extra"]) == 0
+    assert names(tmp_path) == ["x.png", "x.png.extra.zip", "x.png.fixed.png"]
+    (tmp_path / "x").write_bytes(damaged(png(idat_size=500)) + archive() + b"\0")
+    (tmp_path / "x.bin").write_bytes(bmp() + archive())
+    assert main(["repair", str(tmp_path), "--extra"]) == 0
+    assert (tmp_path / "x.fixed.png").read_bytes() == png(idat_size=500)
+    assert (tmp_path / "x.png.fixed.png").read_bytes() == png()
+    assert (tmp_path / "x.bin.fixed.bmp").read_bytes() == bmp()
+    assert (tmp_path / "x.extra.zip").read_bytes() == archive() + b"\0"
+    assert (tmp_path / "x.bin.extra.zip").read_bytes() == archive()
+
+
+def test_a_report_never_replaces_anything_else(folder, tmp_path, capsys):
+    before = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+    disguised = folder / "resim.json"
+    disguised.write_bytes(damaged(png()))
+    for name in ("a", "kedi.jpg", "a.fixed.png", "yeni", "resim.json"):
+        assert main(["repair", str(folder), "--report", str(folder / name), "--force"]) == 2
+        assert "rapor" in capsys.readouterr().err.lower()
+    assert disguised.read_bytes() == damaged(png())
+    assert all((folder / name).read_bytes() == data for name, data in before.items())
+    assert not (folder / "a.fixed.png").exists()  # it was refused before the work
+    target = tmp_path / "yeni"
+    report = target / "r.json"
     for _ in range(2):
-        assert main(["repair", str(tmp_path), "--force"]) == 0
-        assert names(tmp_path) == ["x", "x.bin", "x.bin.fixed.png", "x.fixed.png"]
-        assert (tmp_path / "x.fixed.png").read_bytes() == png()
-        assert (tmp_path / "x.bin.fixed.png").read_bytes() == png(idat_size=500)
+        command = ["repair", str(folder), "-o", str(target), "--report", str(report), "--force"]
+        assert main(command) == 0
+    assert len(json.loads(report.read_text("utf-8"))) == 5
+
+
+def test_the_advice_to_add_extra_works(tmp_path, capsys):
+    source = tmp_path / "a"
+    source.write_bytes(damaged(png()) + archive())
+    assert main(["repair", str(tmp_path)]) == 0
+    assert "--extra" in capsys.readouterr().out
+    (tmp_path / "a.fixed.png").write_bytes(b"mine")
+    assert main(["repair", str(tmp_path), "--extra"]) == 0
+    assert (tmp_path / "a.extra.zip").read_bytes() == archive()
+    assert (tmp_path / "a.fixed.png").read_bytes() == b"mine"
+    out = capsys.readouterr().out
+    assert "a.extra.zip" in out and "daha önce" in out
+    assert main(["repair", str(tmp_path), "--extra"]) == 0  # nothing is left to do
+    assert "-> a.extra.zip" not in capsys.readouterr().out
+    # The same for one file.
+    (tmp_path / "a.extra.zip").unlink()
+    assert main(["repair", str(source), "--extra"]) == 0
+    assert (tmp_path / "a.extra.zip").read_bytes() == archive()
+    assert (tmp_path / "a.fixed.png").read_bytes() == b"mine"
+    assert "değiştirilmedi" in capsys.readouterr().out
+    assert main(["repair", str(source), "--extra"]) == 2
+
+
+def test_results_do_not_stay_in_memory(folder):
+    options = Options(None, 20, 1, False, True)
+    entries = list(repair_folder(folder, folder, options))
+    held = [entry.repaired for entry in entries if entry.repaired]
+    assert held and all(one.result.data == b"" for one in held)
+    assert all(one.extra is None or one.extra.data == b"" for one in held)
+
+
+def test_an_unexpected_error_stays_with_its_file(folder, monkeypatch, capsys):
+    repair = repairing.repair
+    calls = []
+
+    def fail_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise MemoryError
+        return repair(*args)
+
+    monkeypatch.setattr(repairing, "repair", fail_once)
+    assert main(["repair", str(folder)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "Beklenmeyen" in next(line for line in lines if line.startswith("a:"))
+    assert (folder / "b.dat.fixed.gif").exists() and "Toplam" in lines[-1]
+
+
+def test_an_interrupt_keeps_what_was_done(folder, tmp_path, monkeypatch, capsys):
+    repair = repairing.repair
+    calls = []
+
+    def interrupt(*args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return repair(*args)
+
+    monkeypatch.setattr(repairing, "repair", interrupt)
+    report = tmp_path / "r.json"
+    assert main(["repair", str(folder), "--report", str(report)]) == 130
+    [one] = json.loads(report.read_text("utf-8"))
+    assert one["file"] == "a" and "1 dosya onarıldı" in capsys.readouterr().out
+
+
+def test_what_was_skipped_is_told(tmp_path, capsys):
+    (tmp_path / "foto.fixed.png").write_bytes(damaged(png()))
+    assert main(["repair", str(tmp_path)]) == 3
+    assert "1 NeedFix çıktısı" in capsys.readouterr().out
+    (tmp_path / "b").write_bytes(damaged(png()))
+    main(["repair", str(tmp_path)])
+    report = tmp_path / "r.json"
+    assert main(["repair", str(tmp_path), "--report", str(report)]) == 0
+    [one] = json.loads(report.read_text("utf-8"))
+    assert one["file"] == "b" and one["done"] is True
+
+
+def test_folder_for_the_results_that_cannot_be_made(folder, tmp_path, capsys):
+    target = tmp_path / "yok" / "x"
+    assert main(["repair", str(folder), "-o", str(target)]) == 2
+    assert str(target) in capsys.readouterr().err
 
 
 def test_one_bad_file_does_not_stop_the_others(folder, monkeypatch, capsys):

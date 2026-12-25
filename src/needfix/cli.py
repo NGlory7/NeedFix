@@ -17,8 +17,16 @@ from needfix.errors import NeedFixError
 from needfix.files import check_output, read_input, write_output
 from needfix.formats import Outcome
 from needfix.identify import FileType, Identification, identify
-from needfix.repairing import Options, output_name, repair_file, repair_folder
+from needfix.repairing import (
+    Entry,
+    Options,
+    make_folder,
+    output_name,
+    repair_file,
+    repair_folder,
+)
 from needfix.report import (
+    entry_to_json,
     render_entry,
     render_folder,
     render_repaired,
@@ -161,24 +169,39 @@ def _repair(args: argparse.Namespace) -> int:
 
 
 def _repair_folder(folder: Path, args: argparse.Namespace, options: Options) -> int:
-    if args.report:
-        check_output(args.report, source=folder, force=args.force)
-    entries = []
-    for entry in repair_folder(folder, args.output or folder, options):
-        print(render_entry(entry), flush=True)
-        entries.append(entry)
-    print(render_folder(entries))
-    if args.report:
-        found = [
-            {"file": entry.name, "problem": entry.problem, **repaired_to_json(entry.repaired)}
-            for entry in entries
-        ]
-        write_output(args.report, _json_bytes(found), source=folder, force=args.force)
+    target: Path = args.output or folder
+    report: Path | None = args.report
+    if options.file_type is not None:
+        raise NeedFixError(messages.TYPE_NEEDS_A_FILE)
+    make_folder(target)
+    if report:
+        _check_report(report, (folder, target))
+        check_output(report, source=folder, force=args.force)
+    entries: list[Entry] = []
+    try:
+        for entry in repair_folder(folder, target, options):
+            entries.append(entry)
+            if not entry.is_own:
+                print(render_entry(entry), flush=True)
+    finally:  # also when the user interrupts the program
+        print(render_folder(entries))
+        if report:
+            found = [entry_to_json(entry) for entry in entries if not entry.is_own]
+            write_output(report, _json_bytes(found), source=folder, force=args.force)
     if not any(entry.repaired or entry.is_done for entry in entries):
         return EXIT_UNRECOGNISED
     outcomes = {entry.repaired.result.outcome for entry in entries if entry.repaired}
     good = outcomes <= {Outcome.VERIFIED, Outcome.OPENS}
     return EXIT_OK if good and not any(entry.problem for entry in entries) else EXIT_DAMAGED
+
+
+def _check_report(report: Path, folders: Sequence[Path]) -> None:
+    """Among the pictures and the results, a report must not replace anything."""
+    if report.resolve().parent not in [folder.resolve() for folder in folders]:
+        return
+    is_picture = report.is_file() and identify(read_input(report)).best is not None
+    if report.suffix.lower() != ".json" or is_picture:
+        raise NeedFixError(messages.BAD_REPORT_NAME)
 
 
 def _ui(args: argparse.Namespace) -> int:

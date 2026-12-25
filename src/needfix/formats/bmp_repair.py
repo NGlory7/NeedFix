@@ -38,6 +38,8 @@ from needfix.search import never
 _LONGEST_JUNK = 64
 _LAST_NUMBER = 36
 """Behind this place in the second part of the header, nothing matters for the picture."""
+_MOST_JUNK = 1024
+"""Not farther behind the end that the header tells, another file may begin."""
 _LARGEST_GAP = 1024
 """Some programs leave bytes between the header and the pixels."""
 _PIECE = 3.0
@@ -99,6 +101,15 @@ def repair_with_puzzle(
         outcome = Outcome.OPENS if _opens(repaired) else Outcome.FAILED
         return RepairResult(outcome, repaired, tuple(edits), (), 0, 0, checked=False), None
 
+    # Another file behind the picture tells where the picture ends, whatever junk is in it.
+    end = start + info.size + info.extra
+    if hidden := known_file(data[end : end + 2 * _MOST_JUNK], _MOST_JUNK):
+        place = end + hidden[0]
+        result, document = repair_with_puzzle(data[:place], deadline, jobs, given_up)
+        cut = Edit.delete(place, len(data) - place, "trailing", Evidence.PROBABLE)
+        if document:
+            document = replace(document, data=data, rest=(*document.rest, cut))
+        return replace(result, edits=(*result.edits, cut)), document
     way = find_junk(data[start:], info, lambda: time.monotonic() > deadline or given_up())
     edits += [
         Edit.delete(start + place, length, "junk", Evidence.PROBABLE)
@@ -109,10 +120,9 @@ def repair_with_puzzle(
     left = behind > (0 if way.deletions else MOST_PADDING)
     if left:
         edits.append(Edit.delete(len(data) - behind, behind, "trailing", Evidence.PROBABLE))
-    # Another file or a lot of data behind a healthy picture was hidden there. A few bytes could
-    # just as well be junk that does not show.
-    hidden = known_file(data[len(data) - behind :]) or (behind > LONGEST_JUNK and way.clear)
-    sure = not left or (hidden and not way.deletions)
+    # A lot of data behind a healthy picture was hidden there. A few bytes could just as well be
+    # junk that does not show.
+    sure = not left or (behind > LONGEST_JUNK and way.clear and not way.deletions)
     repaired = apply_edits(data, edits)
     missing = info.end > len(repaired)
     if not _opens(repaired):
