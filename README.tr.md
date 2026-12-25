@@ -7,7 +7,7 @@ hasarın yerini bulur ve onarır. Fikir, çöp baytların hex editöründe elle 
 çözüldüğü bir CTF sorusundan geldi.
 
 **Durum:** geliştirme aşamasında. NeedFix, başlığı bozuk ve içine çöp karışmış PNG, JPEG, GIF
-ve BMP dosyalarını onarır. PNG ve JPEG'de çöp çoksa hangi silmenin doğru olduğunu sana sorar.
+ve BMP dosyalarını onarır. Çöp çoksa hangi silmenin doğru olduğunu sana sorar.
 
 ![Onarım ekranı: solda yarısı açılmış resim, sağda aday silmeler, altta baytlar](docs/images/ekran.jpg)
 
@@ -33,6 +33,7 @@ ve BMP dosyalarını onarır. PNG ve JPEG'de çöp çoksa hangi silmenin doğru 
 | 0.9 | JPEG için onarım ekranı |
 | 0.10 | GIF ve BMP onarımı |
 | 0.11 | GIF ve BMP için onarım ekranı |
+| 0.12 | Klasör onarımı, gizlenmiş veri, dosya bırakılan başlangıç sayfası |
 
 ## Kurulum
 
@@ -171,6 +172,31 @@ Bilinen sınırlar:
 - Sıkıştırılmış BMP'lerde, OS/2'nin 12 baytlık başlığını taşıyanlarda ve blokları farklı
   uzunlukta olan GIF'lerde yalnızca başlık onarılır ya da hiçbir şey yapılamaz.
 
+### Klasörler ve gizlenmiş veri
+
+`needfix repair KLASÖR`, bir klasördeki bütün resimleri onarır (içindeki klasörlere girmez):
+
+```
+> needfix repair ctf
+bozuk: PNG, DOĞRULANDI -> bozuk.fixed.png
+ekran.dat: BMP, AÇILIYOR -> ekran.dat.fixed.bmp; arkasında bir ZIP arşivi (yazmak için: --extra)
+kedi.jpg: JPEG, sağlam
+notlar.txt: resim değil
+
+Toplam: 2 dosya onarıldı, 1 sağlam, 1 resim değil
+```
+
+Sonucun adında dosyanın bütün adı durur, böylece `a.png` ile `a.dat` karışmaz. `-o` ile sonuçlar
+başka bir klasöre yazılır. Daha önce onarılmış dosyalar `--force` eklenmedikçe atlanır; okunamayan
+bir dosya ötekileri durdurmaz. `--report` bütün sonuçları tek bir JSON dosyasında toplar. Bu kez
+bakılan bütün resimler açılıyorsa çıkış kodu 0, biri bile açılmıyorsa 1, klasörde hiç resim yoksa
+3'tür.
+
+Bir resmin arkasına bir şey gizlenmişse NeedFix ne olduğunu söyler: arşiv, belge, başka bir
+resim, düz metin ya da türü bilinmeyen veri. `--extra` eklersen onu `<ad>.extra.zip` gibi ayrı
+bir dosyaya da yazar; onarım ekranı bunu kaydettikten sonra sorar. Türü bilinmeyen, 65 bayttan
+kısa veri çöp sayılır.
+
 ### Onarım ekranı
 
 `needfix ui DOSYA`, bir dosyanın onarımını tarayıcıda açar. NeedFix önce kendi başına dener (en
@@ -181,6 +207,10 @@ sonuçlarıyla birlikte birkaç aday silme sunar ve sana sorar:
 - Bozulma aslında başka yerde başlıyorsa resimde oraya tıkla, NeedFix orayı arar.
 - Hiçbiri uymuyorsa baytları alttaki tablodan kendin seç.
 - Yanlış silmeyi geri al ya da resmin yanındaki işaretinden yerine koy.
+
+Dosya adı yazmadan `needfix ui` çalıştırırsan, dosyanı bırakabileceğin ya da seçebileceğin bir
+sayfa açılır. Tarayıcı böyle bir dosyanın hangi klasörden geldiğini söylemez, bu yüzden sonuç
+indirme olarak kaydedilir. Onarımdan bu sayfaya "Başka dosya" düğmesiyle dönülür.
 
 PNG'de çok belirgin olanları NeedFix kendisi siler; son bir iki çöpü yine sağlama toplamı bulur
 ve sonucu kanıtlar. Geçmeli ve renk başına 16 bitlik resimlerde aday çıkmaz, orada yalnızca elle

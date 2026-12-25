@@ -7,8 +7,7 @@ what kind of file it is, finds the damage and repairs it. The idea comes from a 
 challenge that had to be solved by deleting junk bytes by hand in a hex editor.
 
 **Status:** early development. NeedFix repairs PNG, JPEG, GIF and BMP files with a damaged
-header and junk inside. Where there is too much junk in a PNG or JPEG file, it asks you which
-deletion is right.
+header and junk inside. Where there is too much junk, it asks you which deletion is right.
 
 ![The repair screen: a half unpacked picture, deletions to choose from, and the bytes](docs/images/ekran.jpg)
 
@@ -34,6 +33,7 @@ deletion is right.
 | 0.9 | The repair screen for JPEG files |
 | 0.10 | GIF and BMP repair |
 | 0.11 | The repair screen for GIF and BMP files |
+| 0.12 | Whole folders, hidden data, and a page to drop a file on |
 
 ## Install
 
@@ -178,6 +178,30 @@ Known limits:
 - Compressed BMP files, those with the 12-byte header of OS/2, and GIF files whose blocks have
   different lengths get only their header repaired, or nothing at all.
 
+### Whole folders and hidden data
+
+`needfix repair FOLDER` repairs every picture in a folder, but not in the folders within it:
+
+```
+> needfix repair ctf
+bozuk: PNG, DOĞRULANDI -> bozuk.fixed.png
+ekran.dat: BMP, AÇILIYOR -> ekran.dat.fixed.bmp; arkasında bir ZIP arşivi (yazmak için: --extra)
+kedi.jpg: JPEG, sağlam
+notlar.txt: resim değil
+
+Toplam: 2 dosya onarıldı, 1 sağlam, 1 resim değil
+```
+
+The name of a result holds the whole name of the file, so `a.png` and `a.dat` do not get mixed up.
+`-o` names another folder for the results. Files that were repaired before are skipped unless
+you add `--force`, and one that cannot be read does not stop the others. With `--report` the
+results of all files go into one JSON file. The exit code is 0 if all pictures open that were
+looked at now, 1 if one does not, and 3 if there is none.
+
+If something was hidden behind the end of a picture, NeedFix says what it seems to be: an
+archive, a document, another picture, text, or data of an unknown type. With `--extra` it is
+written to `<name>.extra.zip` or the like; the repair screen offers it after saving. Less than 65 bytes of an unknown type count as junk.
+
 ### The repair screen
 
 `needfix ui FILE` opens the repair of a file in the browser. NeedFix first tries alone, for up
@@ -188,6 +212,10 @@ breaks, offers a few deletions together with their results, and asks:
 - If the picture breaks somewhere else, click there, and NeedFix searches around that place.
 - If nothing fits, choose the bytes yourself in the table below.
 - Undo a wrong deletion, or put it back with its mark beside the picture.
+
+`needfix ui` without a file opens a page on which you can drop one, or choose it. Browsers do not
+tell where such a file comes from, so the result is saved like a download. From the repair, "Başka
+dosya" leads back to that page.
 
 In a PNG file, NeedFix deletes clear cases itself, and the checksum finds the last one or two
 pieces and proves the result. For interlaced pictures and 16 bits per colour there are no

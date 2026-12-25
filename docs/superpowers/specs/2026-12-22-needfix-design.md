@@ -165,7 +165,9 @@ AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG re
 | `needfix identify DOSYA` | Türü ve kanıtlarını gösterir |
 | `needfix scan DOSYA` | Şüpheli yerleri listeler, hiçbir şey yazmaz |
 | `needfix repair DOSYA [-o ÇIKTI] [--type T] [--report R.json]` | Onarır ve raporlar |
-| `needfix ui DOSYA` | Onarım ekranını açar |
+| `needfix repair KLASÖR [-o KLASÖR2]` | Klasördeki bütün resimleri onarır (v0.12.0) |
+| `needfix repair ... --extra` | Resmin arkasına gizlenmiş veriyi ayrı dosyaya yazar (v0.12.0) |
+| `needfix ui [DOSYA]` | Onarım ekranını açar; dosya verilmezse bırakılacak bir sayfa gösterir (v0.12.0) |
 | `needfix corrupt DOSYA --seed N ...` | Sağlam dosyayı bilerek bozar, ne yaptığını kaydeder |
 | `needfix bench KLASÖR` | Bozar, onarır, başarı yüzdesini verir |
 
@@ -178,6 +180,10 @@ Sonuç   : DOĞRULANDI, 12/12 parçanın CRC'si tutuyor
 ```
 
 Çıktı adı verilmezse `<ad>.fixed.<doğru uzantı>` kullanılır. Var olan dosyanın üzerine yalnızca `--force` ile yazılır, girdinin üzerine hiçbir koşulda yazılmaz. KISMİ sonuçta da dosya yazılır ve durum açıkça belirtilir.
+
+**Klasör:** Alt klasörlere girilmez. `*.fixed.*` ve `*.extra.*` adlı dosyalar atlanır; çıktısı zaten olan dosya `--force` olmadan yeniden onarılmaz. Bir dosyadaki sorun ötekileri durdurmaz. Sonucun adında dosyanın bütün adı durur (`a.png.fixed.png`), böylece iki dosya aynı çıktıyı paylaşmaz. Rapor, bu klasörlerde yalnızca `.json` adıyla yazılabilir ve bir resmin yerini alamaz.
+
+**Gizli veri:** Onarımın dosya sonunda bıraktığı veri, bilinen bir imzayla ya da okunabilir metinle başlıyorsa veya 64 bayttan uzunsa "ek veri" sayılır. Onarımın sonucunu değiştirmez; yalnız sağlam bir BMP'nin arkasında bilinen bir dosya varsa resimden şüphe edilmez.
 
 ## 8. Ekran
 
@@ -243,6 +249,7 @@ Girdi güvenilmeyen dosyadır.
 - Aramanın süre bütçesi vardır (varsayılan 60 sn, `--budget`). Süre dolunca eldeki en iyi sonuç KISMİ olarak döner.
 - Bozuk girdi hiçbir zaman Python hata dökümü üretmez, anlaşılır bir mesaj verir.
 - Ekran yalnızca `127.0.0.1` üzerinde çalışır, açılışta üretilen gizli bir anahtar ister ve `Host` başlığını denetler. Böylece başka bir web sitesi araca erişemez.
+- Başlangıç sayfasına bırakılan dosya yalnızca bu sunucuya gider ve diske yazılmaz. Her dosyanın ekranda bir numarası vardır; eski dosyayı gösteren bir sekme yenisini değiştiremez.
 
 ## 11. Test ve başarı ölçütleri
 
@@ -280,6 +287,8 @@ Girdi güvenilmeyen dosyadır.
 **Faz 6a sonunda ölçülen** (dosya başına tek işlem, 60 sn; en çok 420 piksele küçültülmüş 34 fotoğraf ve kurulu programlardan 31 farklı gerçek GIF, üç çöp türü, bozuk başlık): BMP'ye çevrilmiş fotoğraflarda 1 / 3 / 10 eklemede 101 / 101 / 93 (102'de), GIF'e çevrilmişlerde 102 / 101 / 87 (102'de), gerçek GIF'lerde 88 / 78 / 48 (93'te). Bütün hedefler aşıldı. `AÇILIYOR` ile biten 241 gerçek GIF'in 213'ü doğruydu. 369 sağlam GIF ve 234 sağlam BMP'de tek değişiklik, birinin sonundaki 9 fazla baytın silinmesi. 40.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok. Bağımsız incelemenin bulduğu 11 önemli hata sürümden önce, her biri testiyle düzeltildi.
 
 **Faz 6b sonunda ölçülen** (özgün resmi bilen taklit kullanıcı, `tools/try_screen.py`; önce 20 sn otomatik, dosya başına tek işlem, en çok üç tıklama): 23 gerçek GIF × 3 çöp türünde 3 eklemede 64/69 → 68/69, 10 eklemede 48/69 → 51/69; 34 fotoğraf × 3 çöp türünde 10 eklemede GIF 89/102 → 90/102, BMP 98/102 → 101/102. Bir sorunun hazırlanması ortanca 1–3 sn, en çok 20 sn (süre ancak hiçbir aday bulunamazsa uzar). Otomatik onarım da iyileşti: 10 eklemede GIF fotoğraflar 87 → 90, gerçek GIF'ler 48 → 49. 40.000 rastgele bozuk dosyada ve ekranda atılan 10.000 rastgele adımda hata yok. Bağımsız incelemenin bulduğu 8 hata sürümden önce testiyle düzeltildi.
+
+**Faz 9 sonunda:** Bağımsız incelemenin bulduğu 7 önemli hatanın hepsi (en ağırı: `--report --force` bir girdiyi ezebiliyordu) ve küçüklerin çoğu sürümden önce testiyle düzeltildi. 150.000 rastgele çöp parçasının 30'u yanlışlıkla düz metin sanıldı.
 
 ## 12. Fazlar
 
