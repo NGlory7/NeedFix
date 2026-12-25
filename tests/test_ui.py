@@ -10,7 +10,8 @@ import urllib.request
 from importlib import resources
 
 import pytest
-from images import jpeg_photo, photo, png, png_of_kind
+from gifs import animation
+from images import bmp, gif, jpeg_photo, photo, png, png_of_kind
 from PIL import Image
 
 from needfix import messages
@@ -26,7 +27,7 @@ from needfix.ui.app import create_app  # noqa: E402
 TOKEN = "t" * 43
 KEY = {"X-NeedFix-Token": TOKEN}
 GETS = ["/api/start", "/api/view", "/api/bytes?start=0&count=16", "/api/picture"]
-POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/undo", "/api/save"]
+POSTS = ["/api/cut", "/api/look", "/api/put-back", "/api/turn", "/api/undo", "/api/save"]
 
 
 def damaged(original, offsets=(2000, 2500, 3000, 3500, 4000)):
@@ -143,6 +144,58 @@ def test_ui_opens_a_jpeg_file(tmp_path, monkeypatch):
     session, save, name, open_browser = calls[0]
     assert session.kind == "JPEG" and name == "a.bin" and not open_browser
     assert save(b"new", False) == (tmp_path / "a.fixed.jpg").resolve()
+
+
+@pytest.mark.parametrize(("make", "suffix"), [(gif, "gif"), (bmp, "bmp")])
+def test_ui_opens_gif_and_bmp_files(tmp_path, monkeypatch, make, suffix):
+    source = tmp_path / "a.bin"
+    source.write_bytes(make())
+    calls = []
+    monkeypatch.setattr("needfix.ui.app.serve", lambda *args: calls.append(args))
+    assert main(["ui", str(source), "--no-browser"]) == 0
+    session, save, *_ = calls[0]
+    assert session.kind == suffix.upper()
+    assert save(b"new", False) == (tmp_path / f"a.fixed.{suffix}").resolve()
+
+
+def test_pictures_of_an_animation(tmp_path):
+    original = animation(3, 100, 80)
+    place = original.index(b"\x21\xf9\x04", 300) + 500
+    data = original[:place] + b"\x91\x02\x5b\x77\x31" + original[place:]
+    screen = Screen(data, tmp_path, 10, FileType.GIF)
+    try:
+        view = screen.view()
+        assert view["page"][1] == 3 and view["phase"] == Phase.CHECK and view["unit"] == [8, 8]
+        answer = screen.post("/api/turn", version=view["version"], page=2)
+        assert answer.status_code == 200
+        view = screen.view()
+        assert view["page"] == [2, 3]
+        for page in (3, -1, "1", None):
+            answer = screen.post("/api/turn", version=view["version"], page=page)
+            assert answer.status_code == 400
+        assert screen.post("/api/turn", version=1, page=0).status_code == 409
+        assert screen.post("/api/save", force=False).get_json()["outcome"] == "opens"
+        assert len(screen.output.read_bytes()) == len(original)
+    finally:
+        screen.session.close()
+
+
+def test_other_types_have_no_pictures_to_turn_to(screen):
+    view = screen.view()
+    assert view["page"] is None
+    answer = screen.post("/api/turn", version=view["version"], page=0)
+    assert answer.status_code == 400 and "kare" in answer.get_json()["error"]
+
+
+def test_texts_fit_the_type_of_the_file():
+    texts = {kind: messages.ui_texts(kind) for kind in ("PNG", "JPEG", "GIF", "BMP")}
+    assert texts["PNG"] == texts["JPEG"] == messages.UI_TEXTS
+    for kind, of_kind in texts.items():
+        assert of_kind.keys() == messages.UI_TEXTS.keys()
+        assert ("JPEG" in " ".join(of_kind[k] for k in ("check_about", "ask_about_spot"))) is (
+            kind in ("PNG", "JPEG")
+        )
+    assert "BMP" in texts["BMP"]["unchecked_about"]
 
 
 def test_requests_without_the_token_are_refused(screen):
@@ -284,11 +337,11 @@ def test_ui_without_flask_explains_the_installation(tmp_path, monkeypatch, capsy
     assert 'pip install "flask' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("content", [b"GIF89a no png", b"BM no png", b"nothing known"])
+@pytest.mark.parametrize("content", [b"no picture", b"nothing known"])
 def test_ui_refuses_other_files(tmp_path, content, capsys):
     source = tmp_path / "a.jpg"
     source.write_bytes(content)
-    assert main(["ui", str(source), "--no-browser"]) in (2, 3)
+    assert main(["ui", str(source), "--no-browser"]) == 3
 
 
 def test_interrupt_stops_server_and_workers(tmp_path, capsys, monkeypatch):

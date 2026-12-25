@@ -94,12 +94,12 @@ def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
 
     @app.get("/")
     def page() -> str:
-        return render_template("page.html", texts=messages.UI_TEXTS)
+        return render_template("page.html", texts=messages.ui_texts(session.kind))
 
     @app.get("/api/start")
     def start() -> Response:
-        length = len(session.data)
-        return jsonify(name=name, kind=session.kind, length=length, texts=messages.UI_TEXTS)
+        texts = messages.ui_texts(session.kind)
+        return jsonify(name=name, kind=session.kind, length=len(session.data), texts=texts)
 
     @app.get("/api/view")
     def current() -> Response:
@@ -144,6 +144,12 @@ def create_app(session: AnySession, token: str, save: Save, name: str) -> Flask:
     def put_back() -> Response:
         given = body()
         session.put_back(number(given, "version"), number(given, "index"))
+        return view()
+
+    @app.post("/api/turn")
+    def turn() -> Response:
+        given = body()
+        session.turn_to(number(given, "version"), number(given, "page"))
         return view()
 
     @app.post("/api/undo")

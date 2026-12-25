@@ -43,7 +43,7 @@ from needfix.session import (
     StaleError,
     State,
     View,
-    Zoom,
+    zoom_around,
 )
 from needfix.workers import DEFAULT_JOBS, Check, Team
 
@@ -56,9 +56,6 @@ _SAME_PLACE = 100  # bytes
 _NEAR = 200  # bytes
 _HERE = 2
 """So many of the searches are just where the person has pointed."""
-_ZOOM = 320, 128
-"""The least size of what a choice shows, in pixels."""
-_ZOOM_UNITS = 24, 8
 
 type _Task = tuple[Spot, range]
 
@@ -215,7 +212,7 @@ class JpegSession(Session[_State]):
                 broken_row=row,
                 broken_column=column,
                 broken_at=at,
-                zoom=self._zoom(row, column, (frame.width, frame.height), frame.unit),
+                zoom=zoom_around(row, column, (frame.width, frame.height), frame.unit),
             )
         pieces = [self._piece(state.deletions, choice) for choice in state.choices]
         return replace(
@@ -247,17 +244,6 @@ class JpegSession(Session[_State]):
             if edit.kind is EditKind.DELETE
             and not (scan and scan.offset <= edit.offset < scan.offset + scan.length)
         ]
-
-    @staticmethod
-    def _zoom(row: int, column: int, size: tuple[int, int], unit: tuple[int, int]) -> Zoom:
-        """The part of the picture around a place, where the choices differ."""
-        columns, rows = (
-            min(whole, max(least, count * one))
-            for whole, least, count, one in zip(size, _ZOOM, _ZOOM_UNITS, unit, strict=True)
-        )
-        left = max(0, min(column - columns // 2, size[0] - columns))
-        top = max(0, min(row - rows // 3, size[1] - rows))
-        return left, top, columns, rows
 
     def picture(
         self,

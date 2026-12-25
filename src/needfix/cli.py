@@ -19,7 +19,7 @@ from needfix.files import check_output, read_input, write_output
 from needfix.formats import Outcome, repair
 from needfix.identify import FileType, identify
 from needfix.report import render_repair, render_text, repair_to_json, scan, to_json
-from needfix.screens import SCREENS, open_session
+from needfix.screens import open_session
 from needfix.session import DEFAULT_BUDGET
 from needfix.workers import DEFAULT_JOBS
 
@@ -171,8 +171,6 @@ def _ui(args: argparse.Namespace) -> int:
     if identification.best is None:
         print(messages.identification(identification))
         return EXIT_UNRECOGNISED
-    if identification.best.type not in SCREENS:
-        raise NeedFixError(messages.no_screen(identification.best.type))
     try:
         from needfix.ui.app import serve
     except ImportError as error:

@@ -82,7 +82,7 @@ const working = () => view.phase === "working" || busy;
 const complete = () => view.phase === "solved" || view.phase === "opens";
 const checking = () => view.phase === "check"; // only a person can tell whether that is all
 const inSquares = () => view.unit !== null; // the picture goes wrong at a spot, not from a row on
-const unchecked = () => file.kind === "JPEG" && view.size && !view.can_guess && !working();
+const unchecked = () => file.kind !== "PNG" && view.size && !view.can_guess && !working();
 const placeOf = (row, column) => (inSquares() ? { row, column } : { row });
 const rowText = (row) => row + 1;
 
@@ -125,6 +125,8 @@ async function act(path, body) {
 
 const cut = () => selected && !working() && act("/api/cut", selected);
 const undo = () => view.can_undo && !busy && act("/api/undo", {});
+const turnTo = (step) =>
+  view.page && !working() && act("/api/turn", { page: view.page[0] + step });
 const lookAt = (spot) => view.can_guess && !working() && act("/api/look", spot);
 
 async function save(force) {
@@ -233,7 +235,8 @@ function drawTop() {
   $("kind").textContent = say(size ? "kind_size" : "kind", { kind: file.kind, ...size });
   const gone = view.cuts.reduce((sum, one) => sum + one.length, 0);
   const total = view.surplus;
-  const text = total === 0 ? "left_none" : gone >= total ? "left_all" : "left";
+  const none = view.size ? "left_none" : "left_unknown";
+  const text = total === 0 ? none : gone >= total ? "left_all" : "left";
   $("left").textContent = file.kind === "JPEG" ? squaresLeft() : say(text, { total, gone });
   $("gauge").parentElement.hidden = file.kind === "JPEG";
   $("gauge").style.width = total ? Math.min(100, (gone / total) * 100) + "%" : "0";
@@ -288,6 +291,15 @@ async function drawPicture() {
     image.hidden = true;
     $("caption").textContent = error instanceof Refused ? error.message : texts.lost;
   }
+}
+
+function drawPages() {
+  $("pages").hidden = view.page === null;
+  if (view.page === null) return;
+  const [page, count] = view.page;
+  $("pageNumber").textContent = say("page", { number: page + 1, count });
+  $("pageBefore").disabled = working() || page === 0;
+  $("pageBehind").disabled = working() || page + 1 >= count;
 }
 
 function drawMarks() {
@@ -533,7 +545,7 @@ function drawChoice(index) {
   picture({ v: view.version, ...cutOut, left, top, columns, rows, width: THUMB_WIDTH })
     .then((address) => (image.src = address))
     .catch(() => {});
-  const label = element("span", "", choice ? say("choice", choice) : texts.now);
+  const label = element("span", "", choice ? say("choice", { ...choice, number: index + 1 }) : texts.now);
   if (index < 9) label.append(element("kbd", "", String(index + 1)));
   made.append(image, label);
   return made;
@@ -610,6 +622,7 @@ function draw() {
   drawTop();
   drawPanel();
   drawPicture();
+  drawPages();
   drawMarks();
   drawBytes();
   if (choice !== undefined) {
@@ -638,6 +651,8 @@ function listen() {
   $("lengthUp").onclick = () => nudge(0, 1);
   $("earlier").onclick = () => turn(-LINES);
   $("later").onclick = () => turn(LINES);
+  $("pageBefore").onclick = () => turnTo(-1);
+  $("pageBehind").onclick = () => turnTo(1);
   $("putBack").onclick = () => shown !== null && act("/api/put-back", { index: shown });
   $("start").onchange = () => {
     const offset = parseInt($("start").value, 16);

@@ -46,6 +46,8 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
 .spot { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 3px solid var(--ask); box-shadow: 0 0 0 1px var(--ink), inset 0 0 0 1px var(--ink); }
 .caption { margin: 9px 0 0 58px; font-size: 14px; color: var(--soft); min-height: 21px; }
 .caption b { color: var(--ink); font-weight: 600; }
+.pages { margin: 8px 0 0 58px; display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.pages span { font: 600 15px var(--head); min-width: 9ch; text-align: center; }
 
 .ask-panel h2 { font: 600 24px/1.22 var(--head); margin: 0 0 6px; max-width: 32ch; }
 .ask-panel > p { margin: 0 0 14px; color: var(--soft); max-width: 52ch; }
@@ -93,5 +95,5 @@ button:focus-visible, .byte:focus-visible, .choice:focus-visible { outline: 3px 
   .desk { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-inline: 14px; }
   .fault { right: 0; } .top, .bytes { padding-inline: 14px; } .note { padding-inline: 14px; }
 }
-@media (max-width: 460px) { .frame { padding-left: 44px; } .aim { left: 44px; } .over { left: 44px; } .turn { margin-left: 0; } .notch { width: 44px; } .fault { left: 44px; } .caption { margin-left: 0; } .top .actions { margin-left: 0; } }
+@media (max-width: 460px) { .frame { padding-left: 44px; } .aim { left: 44px; } .over { left: 44px; } .turn { margin-left: 0; } .notch { width: 44px; } .fault { left: 44px; } .caption, .pages { margin-left: 0; } .top .actions { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

@@ -24,6 +24,9 @@ from needfix.workers import DEFAULT_JOBS
 
 DEFAULT_BUDGET = 20.0
 MAX_CHOICES = 12
+_ZOOM = 320, 128
+"""The least size of what a choice shows, in pixels."""
+_ZOOM_UNITS = 24, 8
 _LONGEST_END = 5.0
 """How long to wait for a calculation that cannot be interrupted. Without its processes, the
 thread ends together with the program."""
@@ -76,6 +79,17 @@ type Zoom = tuple[int, int, int, int]
 """Left, top, width and height of a part of the picture."""
 
 
+def zoom_around(row: int, column: int, size: tuple[int, int], unit: tuple[int, int]) -> Zoom:
+    """The part of the picture around a place, where the choices differ."""
+    columns, rows = (
+        min(whole, max(least, count * one))
+        for whole, least, count, one in zip(size, _ZOOM, _ZOOM_UNITS, unit, strict=True)
+    )
+    left = max(0, min(column - columns // 2, size[0] - columns))
+    top = max(0, min(row - rows // 3, size[1] - rows))
+    return left, top, columns, rows
+
+
 def pairs(cuts: Iterable[Cut]) -> Deletions:
     return tuple((cut.offset, cut.length) for cut in cuts)
 
@@ -112,6 +126,8 @@ class View:
     """How many squares more than it needs the picture has, if bytes cannot be counted."""
     zoom: Zoom | None = None
     """The part of the picture where the choices differ, if that is not the whole row."""
+    page: tuple[int, int] | None = None
+    """Which picture is shown, and how many the file has, if there are more than one."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -183,6 +199,11 @@ class Session[S: State](ABC):
             if not 0 <= index < len(cuts) or cuts[index].final:
                 raise BadActionError(messages.CANNOT_PUT_BACK)
             self._go_on(state, self._without_cut(state, cuts[index]))
+
+    def turn_to(self, version: int, page: int) -> None:
+        """Show another picture of the file. This is no decision, so it cannot be undone."""
+        with self._changed:
+            self._set(self._turned(self._decided(version), page))
 
     def undo(self, version: int) -> None:
         """Go back to before the last decision, no matter who made it.
@@ -256,6 +277,9 @@ class Session[S: State](ABC):
     @abstractmethod
     def _has_decided(self, before: S, after: S) -> bool:
         """Whether the engine has deleted something, which can be taken back then."""
+
+    def _turned(self, state: S, page: int) -> S:
+        raise BadActionError(messages.NO_SUCH_PICTURE)
 
     def _restored(self, state: S) -> S:
         """An old state, as it has to be when the person goes back to it."""

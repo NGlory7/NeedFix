@@ -26,7 +26,7 @@ BENCH_FOLDER_HELP = "sağlam görsellerin bulunduğu klasör; dosyalar değişme
 BENCH_SEED_HELP = "aynı sayı her zaman aynı ölçümü üretir (varsayılan: %(default)s)"
 BENCH_REPAIR_HELP = "türü tanımayı değil, onarımı ölç"
 AS_HELP = "her türden görseli önce bu türe çevir; dosyalar değişmez"
-SIZE_HELP = "çevrilen görselin en uzun kenarı (varsayılan 420)"
+SIZE_HELP = "--as ile çevrilen görselin en uzun kenarı (varsayılan: %(default)s)"
 AS_PNG_HELP = "--as png --size PİKSEL ile aynı"
 SEARCH_JOBS_HELP = "her onarımın kullandığı işlem sayısı (varsayılan: %(default)s)"
 LIMIT_HELP = "en fazla bu kadar dosya seç (varsayılan: hepsi)"
@@ -65,6 +65,12 @@ OUTSIDE_OF_THE_SCAN = (
 ALREADY_CUT = "Bu baytlar zaten silinmiş."
 CANNOT_GUESS = "Bu tür bir resimde NeedFix aday bulamaz, baytları elle seçebilirsin."
 OUTSIDE_OF_THE_PICTURE = "Orası resmin dışında."
+OUTSIDE_OF_THE_PIXELS = "Seçilen baytlar silinemez: resim verisinin dışındalar."
+NO_SUCH_PICTURE = "Bu dosyada öyle bir kare yok."
+NO_OTHER_WAY = (
+    "Burası için başka bir çözüm bulunamadı. Bozuk görünen başka bir yere tıkla ya da baytları "
+    "kendin seç."
+)
 CANNOT_PUT_BACK = "Bu baytlar geri konamaz, bitmiş bir bölümde duruyorlar."
 NOTHING_TO_UNDO = "Geri alınacak bir şey yok."
 NO_PICTURE = "Bu dosyadan henüz resim çıkmıyor."
@@ -89,6 +95,7 @@ UI_TEXTS = {
     "title": "{name} - NeedFix",
     "kind": "{kind}",
     "kind_size": "{kind}, {width} × {height}",
+    "left_unknown": "Fazla bayt sayısı henüz bilinmiyor",
     "left_none": "Fazla bayt sayısı henüz bilinmiyor",
     "left": "{total} fazla bayttan {gone} tanesi silindi",
     "left_all": "{total} fazla baytın hepsi silindi",
@@ -112,6 +119,9 @@ UI_TEXTS = {
     "point_somewhere": "Bozuk bir yeri ok tuşlarıyla göster",
     "row": "{row}. satır",
     "spot": "{row}. satır, {column}. sütun",
+    "page": "Kare {number} / {count}",
+    "page_before": "Önceki kare",
+    "page_behind": "Sonraki kare",
     "caption_now": "Şimdiye kadarki silmelerle resim böyle görünüyor.",
     "caption_trial": "Önizleme: {length} bayt silinirse resim böyle görünür.",
     "caption_cut": "{length} bayt silinmişti. Aşağıda gösteriliyor.",
@@ -214,6 +224,41 @@ UI_TEXTS = {
 }
 """Every text of the repair screen. Words in braces are filled in by the page."""
 
+_BITMAP_TEXTS = {
+    "left_none": "Fazla bayt yok",
+    "point_somewhere": "Bozuk bir yeri ok tuşlarıyla göster",
+    "caption_trial": "Önizleme: bu seçimle resim böyle görünür.",
+    "caption_spot": "Burası bozuksa tıkla.",
+    "working_spot": "NeedFix işaretli yer için başka çözümler arıyor",
+    "ask": "Hangisinde resim düzgün?",
+    "ask_about_spot": "Her kare, fazla baytların başka türlü paylaştırıldığı bir çözümü, "
+    "işaretli yeri büyüterek gösterir. Kaymamış ve renkleri doğru olanı seç.",
+    "ask_elsewhere_spot": "Hiçbiri düzgün değilse resimde bozuk görünen başka bir yere tıkla.",
+    "choice": "{number}. çözüm",
+    "choice_title": "{number}. çözüm: {length} bayt, {place}",
+    "more": "{count} çözüm daha göster",
+    "delete": "Bu çözümü seç",
+    "delete_none": "Seç",
+    "keys_spot": "Klavyeyle: 1-9 seçer, 0 şimdiki hâlini gösterir, Enter onaylar, Ctrl+Z geri "
+    "alır.",
+    "stuck_about_spot": "Fazla baytların hepsine uygun bir yer bulunamadı. Bozulmanın başladığı "
+    "yere tıkla ya da silinecek baytları kendin seç.",
+    "check_about": "Fazla baytların hepsi silindi ve resmin boyu tutuyor. Ama yerlerini kanıtlayan "
+    "bir sağlama toplamı yok. Kaymış ya da rengi bozuk bir yer görüyorsan oraya tıkla.",
+}
+_UNCHECKED = {
+    "BMP": "Bu, sıkıştırılmış ya da az rastlanan bir BMP. NeedFix böyle dosyaların yalnızca "
+    "başlığını onarabilir. Resimde bozuk bir yer varsa burada düzeltilemez.",
+}
+
+
+def ui_texts(kind: str) -> dict[str, str]:
+    """The texts of the repair screen for a type of file."""
+    texts = UI_TEXTS | (_BITMAP_TEXTS if kind in ("GIF", "BMP") else {})
+    if kind in _UNCHECKED:
+        texts["unchecked_about"] = _UNCHECKED[kind]
+    return texts
+
 
 def error(problem: Exception) -> str:
     return f"Hata: {problem}"
@@ -258,8 +303,11 @@ def too_many_pixels(width: int, height: int, limit: int) -> str:
     )
 
 
-def no_screen(file_type: FileType) -> str:
-    return f"Onarım ekranı {file_type.name} için henüz yok. Bunun yerine: needfix repair DOSYA"
+def too_many_deleted(gone: int, surplus: int) -> str:
+    return (
+        f"Resimde {surplus} fazla bayt var, ama {gone} bayt silinmiş oldu. Yanlış olanı soldaki "
+        "işaretinden geri koy ya da son silmeyi geri al."
+    )
 
 
 def cannot_read(path: Path, error: OSError) -> str:

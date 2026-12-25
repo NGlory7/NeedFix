@@ -12,11 +12,10 @@ from images import chunk, photo, png, png_of_kind
 from PIL import Image
 
 from needfix.deletions import remove
-from needfix.errors import NeedFixError
 from needfix.formats import analyze
 from needfix.formats.base import Outcome
 from needfix.identify import FileType
-from needfix.screens import SCREENS, open_session
+from needfix.screens import open_session
 from needfix.session import BadActionError, By, Phase, StaleError
 
 PHOTO = photo()
@@ -71,11 +70,10 @@ def same(data, one, other):
     return remove(data, (one,)) == remove(data, (other,))
 
 
-def test_every_screen_opens_its_session():
-    kinds = {file_type: type(open_session(file_type, b"")) for file_type in SCREENS}
-    assert FileType.PNG in kinds and len(set(kinds.values())) == len(SCREENS)
-    with pytest.raises(NeedFixError):
-        open_session(FileType.GIF, b"")
+def test_every_type_has_its_session():
+    kinds = {type(open_session(file_type, b"")) for file_type in FileType}
+    assert len(kinds) == len(FileType)
+    assert {kind.kind for kind in kinds} == {file_type.name for file_type in FileType}
 
 
 def test_easy_file_is_solved_without_a_question(session_of):
