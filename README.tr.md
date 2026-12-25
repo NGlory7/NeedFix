@@ -152,7 +152,9 @@ Bu yüzden bir sonraki uzunluğun yeri, çöpün hangi blokta ve kaç bayt oldu�
 içinde silmelerin çoğu imkânsız kodlara yol açar. Kalanlardan, piksel sayısı tam ve resmi en
 düzgün olan seçilir. Animasyonların bütün kareleri onarılır.
 
-İkisinde de `AÇILIYOR`, resmin boyunun tam tuttuğu anlamına gelir.
+İkisinde de `AÇILIYOR`, resmin boyunun tam tuttuğu anlamına gelir. Yeri bulunamayan bayt kaldıysa
+ya da bir kare atılmak zorunda kaldıysa sonuç `KISMİ` olur. Zaten sağlam olan dosyalara
+dokunulmaz; yalnızca sonlarındaki fazla veri çıktıya alınmaz ve bildirilir.
 
 Bilinen sınırlar:
 
@@ -161,6 +163,10 @@ Bilinen sınırlar:
 - Çöp ile resmin birbirine benzediği yerde silme bir iki bayt kayabilir. Bu neredeyse hiç
   görünmez, ama dosya o zaman bayt bayt aynı olmaz.
 - GIF'in renklerinin arasına giren çöpün yeri zor bulunur, birkaç renk yanlış kalabilir.
+- BMP olarak kaydedilmiş çizim ve ekran görüntülerinde, düz renkli bir yere giren birkaç bayt
+  çöp neredeyse hiç iz bırakmaz. Böyle çöplerin yaklaşık üçte biri bulunamaz ya da yanlış yere
+  konur.
+- 64 bayttan uzun çöp BMP'de ancak resimde başka çöp yoksa, GIF'te ise hiç bulunamaz.
 - Sıkıştırılmış BMP'lerde, OS/2'nin 12 baytlık başlığını taşıyanlarda ve blokları farklı
   uzunlukta olan GIF'lerde yalnızca başlık onarılır ya da hiçbir şey yapılamaz.
 - Onarım ekranı bu iki türü henüz tanımıyor.
@@ -309,12 +315,12 @@ GIF'tir; çoğu küçük çizim ve animasyondur.
 
 | Dosya başına çöp | BMP'ye çevrilen fotoğraflar | GIF'e çevrilen fotoğraflar | Gerçek GIF dosyaları |
 |---|---|---|---|
-| 1 | 102/102 | 102/102 | 88/93 |
-| 3 | 101/102 | 100/102 | 79/93 |
-| 10 | 92/102 | 85/102 | 48/93 |
+| 1 | 101/102 | 102/102 | 88/93 |
+| 3 | 101/102 | 101/102 | 78/93 |
+| 10 | 93/102 | 87/102 | 48/93 |
 
-Bir BMP en çok 4 saniye, bir GIF çoğunlukla 1-20 saniye sürdü; ikisi de tek işlemle.
-`AÇILIYOR` ile biten 245 gerçek GIF'in 215'i doğruydu. Sağlam 369 GIF ve 234 BMP'nin hiçbiri
+Bir BMP en çok 4 saniye, bir GIF çoğunlukla 1-10 saniye sürdü; ikisi de tek işlemle.
+`AÇILIYOR` ile biten 241 gerçek GIF'in 213'ü doğruydu. Sağlam 369 GIF ve 234 BMP'nin hiçbiri
 değişmedi; yalnızca birinin sonundaki 9 fazla bayt silindi. Kurallar aynı görsellerle seçildi,
 bu yüzden başka görsellerde daha düşük oran beklenmelidir.
 

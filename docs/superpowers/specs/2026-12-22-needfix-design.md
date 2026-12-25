@@ -154,9 +154,9 @@ AÇILIYOR için blok sayısı tam tutmalıdır, yoksa sonuç KISMİ'dir: JPEG re
 
 ### GIF ve BMP
 
-- **GIF:** Resmin verisi eşit uzunlukta bloklar hâlinde durur. Bir sonraki uzunluk baytının yeri, çöpün hangi blokta ve kaç bayt olduğunu söyler. Bloğun içindeki yer LZW ile bulunur: silmelerin çoğu imkânsız kod üretir. Kalanlar, piksellerin üst satıra uyumuna göre sıralanır; iki çöp arasındaki her bölümün kayması ayrıca düzeltilir. Animasyonda kareler tek tek onarılır.
+- **GIF:** Resmin verisi eşit uzunlukta bloklar hâlinde durur. Bir sonraki uzunluk baytının yeri, çöpün hangi blokta ve kaç bayt olduğunu söyler. Bloğun içindeki yer LZW ile bulunur: silmelerin çoğu imkânsız kod üretir. Kalanlar baştan sona sırayla denenir ve her adımda, bir sonraki çöpe kadarki resmin bütününün üst satırlara uyumuna göre sıralanır; en iyi birkaç yol sürdürülür (2026-12-25'te, planda yazan demet aramasının yerine; daha doğru ve beş kat hızlı çıktı). Animasyonda kareler tek tek onarılır. Ekranın boyu ancak başlıkta başka bozulma varsa ya da karelerle çelişiyorsa değişir.
 - **BMP:** Sıkıştırma olmadığı için fazlalığın toplamı bilinir. Bir çöpün izi, tam olarak arkasındaki tek satır boyunda görülür ve öteki çöplerden bağımsızdır. Bu yüzden her yer ve uzunluk için kazanç hesaplanır, toplamı fazlalığa eşit olan en kazançlı silme kümesi seçilir (2026-12-25'te, planda yazan satır satır izlemenin yerine; daha doğru ve hızlı çıktı). Başlıktaki sayılar birbirinden yeniden hesaplanır.
-- **AÇILIYOR** için GIF'te bütün karelerin piksel sayısı tam ve bitiş kodu yerinde, BMP'de dosyanın boyu tam olmalıdır. Sıkıştırılmış (RLE) BMP ve 12 baytlık OS/2 başlığı kapsam dışıdır; blokları eşit uzunlukta olmayan GIF onarılamaz.
+- **AÇILIYOR** için GIF'te bütün karelerin piksel sayısı tam ve bitiş kodu yerinde, BMP'de dosyanın boyu tam olmalıdır. Yeri bulunamayan bayt kalırsa ya da bir kare atılırsa sonuç KISMİ olur. BMP'nin sonunda 64 bayttan uzun fazlalık varsa ve resim onsuz tamsa, bu gizli veri sayılır ve resme dokunulmaz. Sıkıştırılmış (RLE) BMP ve 12 baytlık OS/2 başlığı kapsam dışıdır; blokları eşit uzunlukta olmayan GIF onarılamaz.
 
 ## 7. Komutlar
 
@@ -269,7 +269,7 @@ Girdi güvenilmeyen dosyadır.
 
 **Faz 5b sonunda ölçülen** (özgün resmi bilen taklit kullanıcı, `tools/try_screen.py`; önce 20 sn otomatik, dosya başına 5 işlem): 12 gerçek JPEG × 3 çöp türünde 3 eklemede 27/36 → 34/36, 10 eklemede 10/36 → 31/36; 10 fotoğraf × 3 çöp türünde 10 eklemede 16/30 → 23/30. Bir sorunun hazırlanması ortanca 1,5–2,6 sn, en çok 5,9 sn. 254 sağlam dosyada değişiklik yok, 20.000 rastgele dosyada çökme yok; `needfix repair` JPEG'de v0.8.0 ile aynı sonuçları verir.
 
-**Faz 6a sonunda ölçülen** (dosya başına tek işlem, 60 sn; en çok 420 piksele küçültülmüş 34 fotoğraf ve kurulu programlardan 31 farklı gerçek GIF, üç çöp türü, bozuk başlık): BMP'ye çevrilmiş fotoğraflarda 1 / 3 / 10 eklemede 102 / 101 / 92 (102'de), GIF'e çevrilmişlerde 102 / 100 / 85 (102'de), gerçek GIF'lerde 88 / 79 / 48 (93'te). Bütün hedefler aşıldı. `AÇILIYOR` ile biten 245 gerçek GIF'in 215'i doğruydu. 369 sağlam GIF ve 234 sağlam BMP'de tek değişiklik, birinin sonundaki 9 fazla baytın silinmesi.
+**Faz 6a sonunda ölçülen** (dosya başına tek işlem, 60 sn; en çok 420 piksele küçültülmüş 34 fotoğraf ve kurulu programlardan 31 farklı gerçek GIF, üç çöp türü, bozuk başlık): BMP'ye çevrilmiş fotoğraflarda 1 / 3 / 10 eklemede 101 / 101 / 93 (102'de), GIF'e çevrilmişlerde 102 / 101 / 87 (102'de), gerçek GIF'lerde 88 / 78 / 48 (93'te). Bütün hedefler aşıldı. `AÇILIYOR` ile biten 241 gerçek GIF'in 213'ü doğruydu. 369 sağlam GIF ve 234 sağlam BMP'de tek değişiklik, birinin sonundaki 9 fazla baytın silinmesi. 40.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok. Bağımsız incelemenin bulduğu 11 önemli hata sürümden önce, her biri testiyle düzeltildi.
 
 ## 12. Fazlar
 

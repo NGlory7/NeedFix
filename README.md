@@ -159,7 +159,9 @@ place of the next length tells in which block the junk is and how much of it. In
 most deletions lead to impossible codes. Among the others NeedFix takes the one whose picture
 has the right number of pixels and is the smoothest. All pictures of an animation are repaired.
 
-`AÇILIYOR` means for both that the size of the picture is exactly right.
+`AÇILIYOR` means for both that the size of the picture is exactly right. If bytes are left over
+for which no place was found, or a picture had to be left out, the result is `KISMİ`. Files that
+are healthy already are not changed; only data behind their end is left out and reported.
 
 Known limits:
 
@@ -168,6 +170,10 @@ Known limits:
 - Deletions may be a byte or two off where junk and picture look alike. This is hardly ever
   visible, but the file is then not the same byte for byte.
 - Junk among the colours of a GIF is hard to place, so some colours may stay wrong.
+- In drawings and screenshots saved as BMP, a few bytes of junk in a plain area leave hardly any
+  trace. About a third of such pieces are not found or put at a wrong place.
+- Pieces longer than 64 bytes are only found if there is no other junk in the picture of a BMP,
+  and not at all in a GIF.
 - Compressed BMP files, those with the 12-byte header of OS/2, and GIF files whose blocks have
   different lengths get only their header repaired, or nothing at all.
 - The repair screen does not know these two types yet.
@@ -319,12 +325,12 @@ seconds for each file). The real files are 31 different GIF files of
 
 | Insertions per file | Photos as BMP | Photos as GIF | Real GIF files |
 |---|---|---|---|
-| 1 | 102/102 | 102/102 | 88/93 |
-| 3 | 101/102 | 100/102 | 79/93 |
-| 10 | 92/102 | 85/102 | 48/93 |
+| 1 | 101/102 | 102/102 | 88/93 |
+| 3 | 101/102 | 101/102 | 78/93 |
+| 10 | 93/102 | 87/102 | 48/93 |
 
-A BMP file took up to 4 seconds and a GIF file mostly 1 to 20, both with a single process. Of
-245 real GIF files that ended with `AÇILIYOR`, 215 were right. None of 369 healthy GIF and 234
+A BMP file took up to 4 seconds and a GIF file mostly 1 to 10, both with a single process. Of
+241 real GIF files that ended with `AÇILIYOR`, 213 were right. None of 369 healthy GIF and 234
 healthy BMP files lost anything but 9 bytes behind the end of one of them. The rules were
 chosen with pictures from the same sets, so expect less on others.
 
