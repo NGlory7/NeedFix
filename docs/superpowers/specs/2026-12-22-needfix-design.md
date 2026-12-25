@@ -279,6 +279,8 @@ Girdi güvenilmeyen dosyadır.
 
 **Faz 6a sonunda ölçülen** (dosya başına tek işlem, 60 sn; en çok 420 piksele küçültülmüş 34 fotoğraf ve kurulu programlardan 31 farklı gerçek GIF, üç çöp türü, bozuk başlık): BMP'ye çevrilmiş fotoğraflarda 1 / 3 / 10 eklemede 101 / 101 / 93 (102'de), GIF'e çevrilmişlerde 102 / 101 / 87 (102'de), gerçek GIF'lerde 88 / 78 / 48 (93'te). Bütün hedefler aşıldı. `AÇILIYOR` ile biten 241 gerçek GIF'in 213'ü doğruydu. 369 sağlam GIF ve 234 sağlam BMP'de tek değişiklik, birinin sonundaki 9 fazla baytın silinmesi. 40.000 rastgele bozuk dosyada çökme, süre aşımı ve DOĞRULANDI yok. Bağımsız incelemenin bulduğu 11 önemli hata sürümden önce, her biri testiyle düzeltildi.
 
+**Faz 6b sonunda ölçülen** (özgün resmi bilen taklit kullanıcı, `tools/try_screen.py`; önce 20 sn otomatik, dosya başına tek işlem, en çok üç tıklama): 23 gerçek GIF × 3 çöp türünde 3 eklemede 64/69 → 68/69, 10 eklemede 48/69 → 51/69; 34 fotoğraf × 3 çöp türünde 10 eklemede GIF 89/102 → 90/102, BMP 98/102 → 101/102. Bir sorunun hazırlanması ortanca 1–3 sn, en çok 20 sn (süre ancak hiçbir aday bulunamazsa uzar). Otomatik onarım da iyileşti: 10 eklemede GIF fotoğraflar 87 → 90, gerçek GIF'ler 48 → 49. 40.000 rastgele bozuk dosyada ve ekranda atılan 10.000 rastgele adımda hata yok. Bağımsız incelemenin bulduğu 8 hata sürümden önce testiyle düzeltildi.
+
 ## 12. Fazlar
 
 Her faz küçük commit'lerden oluşur, testleri geçmiş hâlde biter, etiketlenir ve GitHub'a gönderilir.

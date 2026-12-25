@@ -322,12 +322,27 @@ GIF'tir; çoğu küçük çizim ve animasyondur.
 |---|---|---|---|
 | 1 | 101/102 | 102/102 | 88/93 |
 | 3 | 101/102 | 101/102 | 78/93 |
-| 10 | 93/102 | 87/102 | 48/93 |
+| 10 | 93/102 | 90/102 | 49/93 |
 
 Bir BMP en çok 4 saniye, bir GIF çoğunlukla 1-10 saniye sürdü; ikisi de tek işlemle.
-`AÇILIYOR` ile biten 241 gerçek GIF'in 213'ü doğruydu. Sağlam 369 GIF ve 234 BMP'nin hiçbiri
+`AÇILIYOR` ile biten 243 gerçek GIF'in 214'ü doğruydu. Sağlam 369 GIF ve 234 BMP'nin hiçbiri
 değişmedi; yalnızca birinin sonundaki 9 fazla bayt silindi. Kurallar aynı görsellerle seçildi,
 bu yüzden başka görsellerde daha düşük oran beklenmelidir.
+
+Onarım ekranı bunlarla da denendi. Taklit bir kullanıcı, içinde çöp olan karelere baktı, yanlış
+görünen ilk yeri kabaca gösterdi (dosya başına en çok üç kez) ve o çevrede en düzgün duran çözümü
+seçti (`tools/try_screen.py --type gif`, 2026-12-25, seed 1, önce 20 saniye otomatik, dosya başına
+tek işlem):
+
+| Dosyalar | Dosya başına çöp | Kendi başına doğru | Ekranla doğru | Dosya başına tıklama | Tıklamadan sonra bekleme |
+|---|---|---|---|---|---|
+| 5-400 KB'lık 23 gerçek GIF | 3 | 64/69 | 68/69 | 0,1 | 1 sn |
+| Aynı dosyalar | 10 | 48/69 | 51/69 | 0,7 | 1 sn |
+| GIF'e çevrilen 34 fotoğraf | 10 | 89/102 | 90/102 | 0,4 | 3 sn |
+| BMP'ye çevrilen 34 fotoğraf | 10 | 98/102 | 101/102 | 0,1 | 2 sn |
+
+Az çöpte, gerçek GIF'lerde yanlış kalan çoğunlukla renklerdir ve ekranda hemen düzelir. Küçük bir
+dosyada çok çöp varsa ekran da pek yardımcı olamaz.
 
 ### Ölçülen tanıma başarısı
 

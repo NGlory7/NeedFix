@@ -332,12 +332,27 @@ seconds for each file). The real files are 31 different GIF files of
 |---|---|---|---|
 | 1 | 101/102 | 102/102 | 88/93 |
 | 3 | 101/102 | 101/102 | 78/93 |
-| 10 | 93/102 | 87/102 | 48/93 |
+| 10 | 93/102 | 90/102 | 49/93 |
 
 A BMP file took up to 4 seconds and a GIF file mostly 1 to 10, both with a single process. Of
-241 real GIF files that ended with `AÇILIYOR`, 213 were right. None of 369 healthy GIF and 234
+243 real GIF files that ended with `AÇILIYOR`, 214 were right. None of 369 healthy GIF and 234
 healthy BMP files lost anything but 9 bytes behind the end of one of them. The rules were
 chosen with pictures from the same sets, so expect less on others.
+
+The repair screen was tried with them as well. A simulated person looked at the pictures with junk
+in them, pointed roughly at the first place that looked wrong, at most three times for each file,
+and took the choice that looked best around it (`tools/try_screen.py --type gif`, 2026-12-25, seed
+1, 20 seconds alone, one process for each file):
+
+| Files | Insertions per file | Nearly right alone | With the screen | Clicks per file | Wait after a click |
+|---|---|---|---|---|---|
+| 23 real GIF files of 5-400 KB | 3 | 64/69 | 68/69 | 0.1 | 1 s |
+| The same files | 10 | 48/69 | 51/69 | 0.7 | 1 s |
+| 34 photos as GIF | 10 | 89/102 | 90/102 | 0.4 | 3 s |
+| 34 photos as BMP | 10 | 98/102 | 101/102 | 0.1 | 2 s |
+
+With little junk, most of what goes wrong in real GIF files are the colours, and those are quickly
+put right. With much junk in a small file the screen seldom helps.
 
 ### Measured recognition
 
