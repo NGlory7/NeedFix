@@ -440,6 +440,8 @@ class Rows:
         cut = cuts[number]
         low = cuts[number - 1].end if number else 0
         high = (cuts[number + 1].place if number + 1 < len(cuts) else len(self._data)) - cut.length
+        # What begins behind the last pixel is not in the picture.
+        high = min(high, self._size + sum(before.length for before in cuts[:number]) - 1)
         far = self._stride if step * self._parts >= self._stride else 8 * step
         window = min(cuts[first].place, cut.place - far), cuts[last].end + self._stride + far
         best = None

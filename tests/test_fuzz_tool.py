@@ -14,6 +14,8 @@ from fuzz_repair import one_case  # noqa: E402
 ONCE_BAD = {
     # A picture was left out, but not the junk that had been found among its colours.
     FileType.GIF: (200020, 200209, 200490, 200506, 219495),
+    # Of two pieces close to each other, one was moved behind the last pixel.
+    FileType.BMP: (500011,),
 }
 
 
