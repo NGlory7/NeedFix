@@ -18,14 +18,18 @@ editor.
 
 ## Install
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or newer. On Windows:
 
 ```
-pip install "needfix[ui] @ git+https://github.com/NGlory7/NeedFix"
+py -m pip install "needfix[ui] @ https://github.com/NGlory7/NeedFix/archive/refs/heads/main.zip"
 ```
 
-Without the repair screen, write `needfix` instead of `needfix[ui]`, and Flask is not installed. The
-commands and the screen speak Turkish.
+On Linux and macOS, write `python3` instead of `py`. If the system refuses to install it, use a virtual
+environment. Without the repair screen, write `needfix` instead of `needfix[ui]`, and Flask is not
+installed.
+
+If your terminal does not find the `needfix` command afterwards, write `py -m needfix` instead, for
+example `py -m needfix repair bozuk`. The commands and the screen speak Turkish.
 
 ## Repair a file
 
@@ -88,8 +92,15 @@ picture is right:
 | BMP | 88/90 (98 %) | 88/90 (98 %) | 76/90 (84 %) |
 
 These are pictures that were never used while NeedFix was written. The GIF and BMP files were made from JPEG
-and PNG files. No damaged file was ever called verified without being right. With the repair screen, JPEG files
-with much junk do far better. All measurements are in [measurements.md](docs/measurements.md).
+and PNG files. No damaged file was ever called verified without being right.
+
+- For a PNG with ten pieces, it matters what the junk is: with random bytes only 3 of 30 came back, with
+  junk that repeats itself 47 of 60.
+- The repair screen helps most with JPEG files that hold much junk: in 36 tries with 12 other files and ten
+  pieces, 29 results were right instead of 5. A program that knew the right picture did the choosing there, so
+  expect less.
+
+All measurements are in [measurements.md](docs/measurements.md).
 
 ## Limits
 

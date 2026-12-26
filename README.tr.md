@@ -16,13 +16,17 @@ Fikir, çöp baytların hex editöründe elle silinerek çözüldüğü bir CTF 
 
 ## Kurulum
 
-Python 3.12 veya üstü gerekir.
+Python 3.12 veya üstü gerekir. Windows'ta:
 
 ```
-pip install "needfix[ui] @ git+https://github.com/NGlory7/NeedFix"
+py -m pip install "needfix[ui] @ https://github.com/NGlory7/NeedFix/archive/refs/heads/main.zip"
 ```
 
-Onarım ekranını kullanmayacaksan `needfix[ui]` yerine `needfix` yaz, o zaman Flask kurulmaz.
+Linux ve macOS'te `py` yerine `python3` yaz. Sistem kurmayı reddederse bir sanal ortam (venv) kullan. Onarım
+ekranını kullanmayacaksan `needfix[ui]` yerine `needfix` yaz, o zaman Flask kurulmaz.
+
+Kurulumdan sonra terminal `needfix` komutunu bulamazsa yerine `py -m needfix` yaz, örneğin
+`py -m needfix repair bozuk`.
 
 ## Bir dosyayı onar
 
@@ -84,8 +88,14 @@ almadan onarıldı. PNG birebir geri geldiyse, ötekiler resmin en az %95'i doğ
 | BMP | 88/90 (%98) | 88/90 (%98) | 76/90 (%84) |
 
 Bunlar, NeedFix yazılırken hiç kullanılmamış görsellerin sonuçlarıdır. GIF ve BMP dosyaları JPEG ve
-PNG'lerden çevrildi. Doğru olmayan hiçbir sonuca DOĞRULANDI denmedi. Onarım ekranıyla çok çöplü JPEG'lerde sonuç
-çok daha iyidir. Bütün ölçümler [measurements.tr.md](docs/measurements.tr.md) dosyasında.
+PNG'lerden çevrildi. Doğru olmayan hiçbir sonuca DOĞRULANDI denmedi.
+
+- 10 çöplü PNG'de çöpün ne olduğu önemlidir: rastgele baytlarda 30 dosyanın yalnızca 3'ü, kendini tekrar eden
+  çöpte 60 dosyanın 47'si geri geldi.
+- Onarım ekranı en çok, çok çöplü JPEG'lerde işe yarar: 12 başka dosyayla yapılan 10 çöplü 36 denemede 5
+  yerine 29 doğru sonuç çıktı. Orada seçimi doğru resmi bilen bir program yaptı, bu yüzden daha azını bekle.
+
+Bütün ölçümler [measurements.tr.md](docs/measurements.tr.md) dosyasında.
 
 ## Sınırları
 
